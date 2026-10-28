@@ -1,0 +1,103 @@
+name: CI
+
+# Lo que puede correr sin los 530 MB de datos en crudo (que no se versionan):
+# sintaxis de PHP/JS, arranque del CLI y validacion del esquema contra MariaDB.
+# La puerta completa (tools/f7.mjs: BD + API + interfaz) se corre en local, donde
+# estan los datos y Chrome headless: `node tools/f7.mjs`.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  sintaxis:
+    name: Sintaxis PHP + JS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mysqli
+          coverage: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: php -l
+        run: |
+          set -eu
+          for f in tools/importar.php api/index.php tools/robustez.php; do
+            php -l "$f"
+          done
+
+      - name: node --check
+        run: |
+          set -eu
+          for f in js/app.js js/config.js tools/api-check.mjs tools/verify.mjs tools/f7.mjs; do
+            node --check "$f"
+          done
+
+      - name: el CLI arranca y lista el paso de uso
+        run: php tools/importar.php --help | grep -q "capa de permisos"
+
+  esquema:
+    name: Esquema en MariaDB 10.4
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      MYSQL_PWD: root
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: cargas db/schema.sql
+        run: mysql -h 127.0.0.1 -P 3306 -uroot < db/schema.sql
+
+      - name: 12 tablas del esquema + capa de permisos
+        run: |
+          set -eu
+          n=$(mysql -h 127.0.0.1 -uroot -B -N -e "
+            SELECT COUNT(*) FROM information_schema.tables
+             WHERE table_schema = 'geometropolitano' AND table_type = 'BASE TABLE';")
+          echo "tablas creadas por schema.sql: $n"
+          test "$n" = "12"
+          for t in uso_suelo uso_zona manzana manzana_indicador manzana_score; do
+            mysql -h 127.0.0.1 -uroot -B -N -e "
+              SELECT COUNT(*) FROM information_schema.tables
+               WHERE table_schema = 'geometropolitano' AND table_name = '$t';" | grep -qx 1
+          done
+
+      - name: manzana_indicador con sus 37 columnas (uso, uso_zona, uso_comercio)
+        run: |
+          set -eu
+          c=$(mysql -h 127.0.0.1 -uroot -B -N -e "
+            SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = 'geometropolitano' AND table_name = 'manzana_indicador';")
+          echo "columnas de manzana_indicador: $c"
+          test "$c" = "37"
+          mysql -h 127.0.0.1 -uroot -B -N -e "
+            SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = 'geometropolitano' AND table_name = 'manzana_indicador'
+               AND column_name IN ('uso','uso_zona','uso_comercio');" | grep -qx 3
+
+      - name: indice espacial de uso_suelo
+        run: |
+          mysql -h 127.0.0.1 -uroot -B -N -e "
+            SELECT COUNT(*) FROM information_schema.statistics
+             WHERE table_schema = 'geometropolitano' AND table_name = 'uso_suelo'
+               AND index_type = 'SPATIAL';" | grep -qx 1

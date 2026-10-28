@@ -1,5 +1,7 @@
 # GeoMetropolitano
 
+[![CI](https://github.com/JhosepSteeven-Software-Engineer/GeoMetropolitano/actions/workflows/ci.yml/badge.svg)](https://github.com/JhosepSteeven-Software-Engineer/GeoMetropolitano/actions/workflows/ci.yml)
+
 Mapa de oportunidad comercial de Lima Metropolitana: 43 distritos, 92.652
 manzanas y un índice que combina **Mercado, Nivel Socioeconómico, Ecosistema y
 Accesibilidad** en una sola nota de 0 a 100 (`ioc_base`).
@@ -23,6 +25,25 @@ hay a menos de 500 m del centroide, en percentil.
    dirección y precisión de la coordenada.
 4. Selector de rubro en la barra superior: colorea el mapa por oportunidad del
    rubro (`ioc_<rubro>`), ajustando por saturación de competidores.
+
+## Repositorio
+
+`https://github.com/JhosepSteeven-Software-Engineer/GeoMetropolitano`
+
+Se versiona el **código, el esquema y la documentación** (16 ficheros, ~444 KB).
+Los **datos en crudo no se versionan** (530 MB: `censo/`, `stratos/`, `uso/`,
+`vias/`, `anclas/`) porque son re-descargables y pesan más de lo que permite
+GitHub: su origen, filas, fecha y licencia viven en el catálogo
+`api/?action=fuentes` y en `MAÑANA.md`.
+
+En cada push, GitHub Actions ejecuta `.github/workflows/ci.yml`:
+`php -l`, `node --check`, arranque del CLI y **carga de `db/schema.sql` en
+MariaDB 10.4** (12 tablas, 37 columnas en `manzana_indicador`, índice espacial
+de `uso_suelo`). La puerta completa (`node tools/f7.mjs`: BD + API + interfaz)
+se corre en local porque necesita los datos crudos y Chrome headless.
+
+Para clonar en otra máquina: XAMPP/LAMPP (PHP 8.2 + MySQL), `git clone`, copiar
+los datos fuente a sus carpetas y seguir la secuencia de `## Comandos`.
 
 ## Arquitectura
 
