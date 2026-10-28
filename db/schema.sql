@@ -103,6 +103,30 @@ ALTER TABLE via
 ALTER TABLE via MODIFY COLUMN tramo_vial VARCHAR(255) NULL;
 
 -- ---------------------------------------------------------------
+-- fuente · catalogo de datasets (F1): una fila por dataset que
+--   entra o va a entrar al sistema. Quien lo trajo, de cuando es,
+--   licencia, fichero original, cuantas filas trae y su estado.
+--   El estado "pendiente" documenta datasets ya descargados y
+--   todavia no ingeridos (p. ej. censo-cpv-2017).
+-- ---------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS fuente (
+  id            INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  clave          VARCHAR(40)   NOT NULL,
+  nombre         VARCHAR(140)  NOT NULL,
+  organizacion   VARCHAR(100)  NOT NULL,
+  licencia       VARCHAR(80)   NOT NULL,
+  referencia     VARCHAR(40)   NULL,       -- periodo de los datos (2017, 2020-12, ...)
+  fichero        VARCHAR(255)  NULL,       -- ruta relativa al proyecto
+  tamano_bytes   BIGINT UNSIGNED NULL,
+  filas          INT UNSIGNED  NULL,       -- features/filas del fichero fuente
+  estado         ENUM('pendiente','en_ingesta','ok','descartado') NOT NULL DEFAULT 'pendiente',
+  fecha_ingesta  DATE          NULL,
+  notas          VARCHAR(255)  NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY u_fuente_clave (clave)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------
 -- ancla · catalogo de servicios de accesibilidad (F5/4a dimension).
 --   Un punto por establecimiento de salud (RENIPRESS) u otro ancla
 --   futura (educacion, transporte). La geometria es POINT (WGS84)
@@ -149,30 +173,6 @@ CREATE TABLE IF NOT EXISTS importacion_log (
   creado      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY k_paso (paso, ok)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- ---------------------------------------------------------------
--- fuente · catalogo de datasets (F1): una fila por dataset que
---   entra o va a entrar al sistema. Quien lo trajo, de cuando es,
---   licencia, fichero original, cuantas filas trae y su estado.
---   El estado "pendiente" documenta datasets ya descargados y
---   todavia no ingeridos (p. ej. censo-cpv-2017).
--- ---------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS fuente (
-  id            INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  clave          VARCHAR(40)   NOT NULL,
-  nombre         VARCHAR(140)  NOT NULL,
-  organizacion   VARCHAR(100)  NOT NULL,
-  licencia       VARCHAR(80)   NOT NULL,
-  referencia     VARCHAR(40)   NULL,       -- periodo de los datos (2017, 2020-12, ...)
-  fichero        VARCHAR(255)  NULL,       -- ruta relativa al proyecto
-  tamano_bytes   BIGINT UNSIGNED NULL,
-  filas          INT UNSIGNED  NULL,       -- features/filas del fichero fuente
-  estado         ENUM('pendiente','en_ingesta','ok','descartado') NOT NULL DEFAULT 'pendiente',
-  fecha_ingesta  DATE          NULL,
-  notas          VARCHAR(255)  NULL,
-  PRIMARY KEY (id),
-  UNIQUE KEY u_fuente_clave (clave)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------
