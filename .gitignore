@@ -1,0 +1,20 @@
+# Datos en crudo: no se versionan (pesan 530 MB y son re-descargables).
+# El catalogo vivo de fuentes, filas y licencias esta en: api/?action=fuentes
+/censo/
+/stratos/
+/uso/
+/vias/
+/anclas/
+
+# Backups locales y volcados de la BD (son del equipo, no del repo)
+/*.sql
+/*.sql.gz
+/*.tar.gz
+/backup/
+/dump/
+
+# Artefactos de verificacion y del entorno local
+*.log
+node_modules/
+.DS_Store
+Thumbs.db
