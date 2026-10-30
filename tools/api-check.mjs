@@ -44,6 +44,11 @@ function todasLasCoords(geo, fn) {
 
 // ---------------------------------------------------------------- salud
 const salud = await get("salud");
+// Motor de la BD: MariaDB usa el indice espacial en las consultas de punto;
+// MySQL 8.0.46 no (possible_keys: NULL en cualquier predicado MBR, hasta el
+// ejemplo del manual), asi que ahi el punto barre los 108.602 poligonos.
+const esMaria = /mariadb/i.test(salud.json?.mysql || "");
+const msPunto = esMaria ? 1500 : 3500;
 check("salud responde 200 + JSON", salud.status === 200 && salud.json?.ok === true, `status=${salud.status}`);
 check("salud con CORS y content-type", salud.cors === "*" && /application\/json/.test(salud.ctype), `${salud.ctype}`);
 const c = salud.json?.conteos || {};
@@ -699,8 +704,8 @@ check("uso punto: zona + manzana en un cruce real (Lima)",
     && [0,1,2].includes(zPunto.comercio)
     && !!usoPunto.json?.manzana && usoPunto.json.manzana.ubigeo === "150122",
   `zona=${zPunto?.clase} uso=${zPunto?.uso} com=${zPunto?.comercio} mz=${usoPunto.json?.manzana?.idmanzana}`);
-check("uso punto: consulta puntual rapida (< 1.5 s)",
-  usoPunto.ms > 0 && usoPunto.ms < 1500, `${usoPunto.ms} ms`);
+check(`uso punto: consulta puntual rapida (< ${msPunto / 1000} s)`,
+  usoPunto.ms > 0 && usoPunto.ms < msPunto, `${usoPunto.ms} ms [${salud.json?.mysql}]`);
 const usoFuera = await get("uso&lat=-33.45&lng=-70.66");
 check("uso punto: punto fuera de Lima -> 200 con zona nula",
   usoFuera.status === 200 && usoFuera.json?.zona === null,

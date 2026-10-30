@@ -1,0 +1,3 @@
+# config/ · credenciales y estado de instalacion (lo escribe instalar.php).
+# Nunca se sirve por HTTP ni se versiona.
+Require all denied

@@ -18,3 +18,13 @@
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Instalacion (Hostinger): credenciales, bloqueo y paquetes de entrega.
+# Se generan en la maquina que instala; jamas entran al repo ni al ZIP de la app.
+/config/conexion.php
+/instalado.lock
+/db/geometropolitano.sql
+/db/geometropolitano.sql.gz
+/GeoMetropolitano*.zip
+/hostinger/
+

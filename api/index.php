@@ -38,7 +38,24 @@ header('Cache-Control: public, max-age=600');
 // con 50 digitos y un distrito grande pasa de 17 MB a 62 MB.
 ini_set('serialize_precision', '-1');
 
-const BD = 'geometropolitano';
+/* Conexion a MySQL.
+ *
+ * config/conexion.php (host, puerto, base, usuario, clave, url) lo escribe
+ * instalar.php al montar el proyecto en hosting. Si no existe —desarrollo
+ * local— se usan los valores de siempre, asi la app se comporta igual a como
+ * ha sido auditada. El fichero nunca se versiona ni se sirve por HTTP. */
+function cfg(string $clave, string $def = ''): string
+{
+    static $c = null;
+    if ($c === null) {
+        $f = __DIR__ . '/../config/conexion.php';
+        $c = is_file($f) ? (array) require $f : [];
+    }
+    $v = $c[$clave] ?? null;
+    return ($v === null || $v === '') ? $def : (string)$v;
+}
+
+define('BD', cfg('base', 'geometropolitano'));
 /** Margen territorial del selector de rubros: poligono del distrito + N metros. */
 const MARGEN_RUBRO_M = 100;
 /** Radio por defecto del entorno al clicar una manzana (G4). */
@@ -62,7 +79,8 @@ function db(): mysqli
 {
     static $d = null;
     if ($d === null) {
-        $d = new mysqli('localhost', 'root', '');
+        $puerto = (int)cfg('puerto', '3306');
+        $d = new mysqli(cfg('host', 'localhost'), cfg('usuario', 'root'), cfg('clave', ''), '', $puerto);
         if ($d->connect_error) {
             salida(['ok' => false, 'error' => 'sin conexion a MySQL: ' . $d->connect_error], 503);
         }
@@ -406,14 +424,15 @@ function geojson_columna(mysqli $d, string $sql, array $params = [], string $tip
 function zona_de_punto(mysqli $d, float $lng, float $lat): ?array
 {
     $w = sprintf('POINT(%.7f %.7f)', $lng, $lat);
+    // Sin subconsulta derivada: MySQL 8 la materializa y multiplica el coste
+    // (2,3 s -> 0,27 s). Con ambos predicados en el mismo nivel el resultado
+    // es identico y MariaDB sigue usando su indice espacial.
     $r = $d->query(
-        "SELECT codigo, clase, etiqueta FROM (
-            SELECT codigo, clase, etiqueta, geom FROM uso_suelo
-             WHERE MBRContains(geom, ST_GeomFromText('$w'))
-         ) t
-         WHERE ST_Contains(t.geom, ST_GeomFromText('$w'))
-         ORDER BY ST_Area(t.geom) DESC
-         LIMIT 1"
+        "SELECT codigo, clase, etiqueta FROM uso_suelo
+          WHERE MBRContains(geom, ST_GeomFromText('$w'))
+            AND ST_Contains(geom, ST_GeomFromText('$w'))
+          ORDER BY ST_Area(geom) DESC
+          LIMIT 1"
     );
     if ($r === false) {
         error_api('error de consulta: ' . $d->error, 500);
@@ -446,13 +465,13 @@ function zona_de_punto(mysqli $d, float $lng, float $lat): ?array
 function manzana_de_punto(mysqli $d, float $lng, float $lat): ?array
 {
     $w = sprintf('POINT(%.7f %.7f)', $lng, $lat);
+    // Mismo criterio que zona_de_punto: un solo nivel de predicados (ver nota).
     $r = $d->query(
-        "SELECT id, idmanzana, ubigeo, estrato FROM (
-            SELECT id, idmanzana, ubigeo, estrato, geom FROM manzana
-             WHERE secuencia = 1 AND MBRContains(geom, ST_GeomFromText('$w'))
-         ) t
-         WHERE ST_Contains(t.geom, ST_GeomFromText('$w'))
-         LIMIT 1"
+        "SELECT id, idmanzana, ubigeo, estrato FROM manzana
+          WHERE secuencia = 1
+            AND MBRContains(geom, ST_GeomFromText('$w'))
+            AND ST_Contains(geom, ST_GeomFromText('$w'))
+          LIMIT 1"
     );
     if ($r === false) {
         error_api('error de consulta: ' . $d->error, 500);
@@ -694,10 +713,14 @@ switch ($action) {
             $from .= ' JOIN distrito d ON d.ubigeo = ?';
             $args[] = $ubigeo;
             $tipos .= 's';
+            // MySQL 8 no implementa ST_Boundary (si MariaDB): se mide la
+            // distancia al propio poligono, que para un punto fuera vale lo
+            // mismo que a su borde. Verificado: identico a la version anterior
+            // en los 43 distritos sobre MariaDB (0 diferencias).
             $where = 'g.rubro = ? AND ' . $coords . '
                       AND e.lng BETWEEN ? AND ? AND e.lat BETWEEN ? AND ?
                       AND (ST_Contains(d.geom, e.geom)
-                           OR ST_Distance(e.geom, ST_Boundary(d.geom)) * 111000 <= ' . $margen . ')';
+                           OR ST_Distance(e.geom, d.geom) * 111000 <= ' . $margen . ')';
             $args = array_merge($args, [$rubro, $lngMin, $lngMax, $latMin, $latMax]);
             $tipos .= 'sdddd';
             $criterio = 'poligono+' . $margen . 'm';
