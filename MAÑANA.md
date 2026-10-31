@@ -8513,8 +8513,16 @@ Bugs de esta tanda, ya corregidos:
    `geo_e2e_final`,403 en dumps/CLAVE/INSTALACION, re-subida del instalador →
    pantalla «ya instalado»200 y acciones410. Luego limpieza completa (clon y
    BD borradas; principal en `geometropolitano`).
-5. **Subida a Hostinger** (tarea del cliente, con `INSTALACION.md`) y
-   verificación en `https://devioz.com/GeoMetropolitano/`.
+5. **Entrega a Martín (encargado de Hostinger)** — `hostinger/` contiene los5
+   entregables + `GeoMetropolitano-DEVIOZ-entrega.zip` (110 MB: los5 en uno,
+   `CLAVE.txt` en la raíz) con mensaje de instrucciones para WhatsApp.
+   Pendiente: confirmación de Martín (enlaces activos,
+   instalador deshabilitado, salud `ok`) tras subirlo a
+   `public_html/GeoMetropolitano/`.
+6. Diferidos menores: rotar la contraseña sudo (quedó en el historial del
+   chat); limpieza opcional de ~780 MB de datos de construcción
+   (`uso/`, `censo/`, `stratos/`, `anclas/`, `vias/`, volúmenes dentro de
+   `db/`) — disco con103 GB libres, sin urgencia.
 
 ### Avisos operativos
 
