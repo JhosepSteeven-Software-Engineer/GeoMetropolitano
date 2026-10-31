@@ -73,6 +73,10 @@ function credenciales(): ?array
 
 function conectar(array $cred): mysqli|false
 {
+    // PHP 8.1+ convierte los errores de mysqli en excepciones: este instalador
+    // trabaja con el estilo query()/select_db() === false (y debe responder
+    // JSON, nunca un fatal), asi que se desactiva ese modo en cada proceso.
+    mysqli_report(MYSQLI_REPORT_OFF);
     $d = @new mysqli($cred['host'], $cred['usuario'], $cred['clave'], '', (int)$cred['puerto']);
     return $d->connect_error ? false : $d;
 }
@@ -120,8 +124,9 @@ function progreso_guardar(array $cred, array $p): bool
 /** Borra este fichero (autodestruccion tras instalar bien). */
 function autodestruir(): bool
 {
-    @chmod(__DIR__ . '/instalar.php', 0644);
-    return !@unlink(__DIR__ . '/instalar.php') ? false : !is_file(__DIR__ . '/instalar.php');
+    @chmod(__FILE__, 0644);
+    @unlink(__FILE__);
+    return !is_file(__FILE__);
 }
 
 /* ------------------------------------------- lectura del SQL por trozos */
