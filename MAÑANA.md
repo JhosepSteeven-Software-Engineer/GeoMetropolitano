@@ -8457,21 +8457,51 @@ Bugs ya corregidos en `instalar.php`: `accion` leído del body JSON (antes solo
 `$_POST`), heredoc en las pantallas (las comillas de HTML/JS rompían el string),
 offset de reanudación (`tell - strlen(pendiente)`) y estados de comillas.
 
+### Fase B cerrada — e2e de `instalar.php` (2026-10-31)
+
+Prueba completa con curl: `probar` (crea BD vacía) → **51 peticiones** de
+`importar` (~2 s c/u, sin re-parseo entre peticiones) → `fin` en
+`offset = bytes = 203.950.103` con **21 tablas** → `finalizar`: conteos
+idénticos a la BD real (distrito 43, manzana 92.655, empresa 17.967…),
+`config/conexion.php` **byte a byte igual** salvo fecha/base, `instalado.lock`
+igual salvo fecha/base, progreso borrado y autodestrucción.
+
+**Incidente:** `autodestruir()` borraba `__DIR__ . '/instalar.php'` (nombre
+fijo), no el fichero en ejecución, y se ejecutó sin haber commiteado →
+pérdida del archivo. Recuperación: `lsdel` vacío (ext4), localizado por hash
+en crudo en `/dev/sda2`, pero solo salieron copias intermedias → **reconstruido
+completo** (UI desde el HTML servido `inst.html`, formatos de `conexion.php` y
+`lock` desde los artefactos generados, lógica del contexto) y **validado con el
+mismo e2e**. Commits `b87e20a` + `96775bb`.
+
+Bugs de esta tanda, ya corregidos:
+
+- **Parser/reanudación**: `$i` se reiniciaba al leer otro trozo (perdía el
+  estado de comillas) → O(n²) hasta `max_execution_time`; `base` no avanzaba
+  (cada petición re-parseaba desde byte 0) → reanudación por **base +
+  sentencias ya ejecutadas**, con `base` avanzando al salir limpio.
+- `gztell` está en **datos descomprimidos**: el `pct` se dividía contra el
+  `.gz` comprimido (268 %) → total descomprimido medido una vez en `probar`.
+- Cada petición abre su propia conexión: reponer `FOREIGN_KEY_CHECKS=0` /
+  `UNIQUE_CHECKS=0` en cada trozo (sino, FK fuera de orden revienta en el 2.º)
+  y omitir el cierre del dump `SET x=@OLD_*` (variables solo de la 1.ª sesión;
+  `finalizar` repone checks=1).
+- PHP 8: `mysqli` lanza excepciones → `mysqli_report(MYSQLI_REPORT_OFF)` en
+  `conectar()` (si no, `select_db`/`query` dan fatal 500 vacío, no JSON).
+- `autodestruir()` → `__FILE__`; `sql_pend()` compartida para el offset exacto.
+- `tools/clave.php`: en `preg_replace` el `$2y$10$` del hash era
+  backreference y truncaba a 55 chars → sustitución por posición (60 chars,
+  `password_verify` true, verificado).
+
 ### Pendiente (orden de ejecución)
 
-1. Terminar la prueba e2e de `instalar.php` con curl: borrar la BD de prueba
-   **`geo_inst_prueba`** (queda a medias, 2 tablas), `probar` → `importar`
-   (bucle) → `finalizar`, comprobar 21 tablas + conteos + config + lock +
-   autodestrucción; luego restaurar `instalar.php`, borrar `config/conexion.php`,
-   `instalado.lock`, progreso y dropear `geo_inst_prueba`.
-2. `tools/clave.php` (regenerar `CLAVE_HASH` dentro de `instalar.php`).
-3. f7 5/5 → commit → CI verde.
-4. Fase C: `.htaccess` raíz (`Options -Indexes`, denegar `/db`, `/config`,
+1. ~~Fase B (instalar.php e2e + tools/clave.php)~~ **hecho**.
+2. Fase C: `.htaccess` raíz (`Options -Indexes`, denegar `/db`, `/config`,
    `*.sql*`, `.git*`, sin rewrites externos).
-5. Fase D:5 entregables (ZIP completo runnable sin `tools/`/`MAÑANA.md`/`.git*`,
+3. Fase D:5 entregables (ZIP completo runnable sin `tools/`/`MAÑANA.md`/`.git*`,
    ZIP diferencial, `db/geometropolitano.sql(.gz)`, `CLAVE.txt`,
    `INSTALACION.md`) en `hostinger/` (gitignorado).
-6. Fase E: e2e final (instalación limpia + interfaz) y entrega.
+4. Fase E: e2e final (instalación limpia + interfaz) y entrega.
 
 ### Avisos operativos
 

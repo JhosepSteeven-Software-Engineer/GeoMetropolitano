@@ -21,11 +21,20 @@ $hash = password_hash($clave, PASSWORD_BCRYPT);
 
 $f = dirname(__DIR__) . '/instalar.php';
 $src = is_file($f) ? (string)file_get_contents($f) : '';
-$nuevo = preg_replace("/const CLAVE_HASH = '[^']*';/",
-    "const CLAVE_HASH = '" . $hash . "';", $src, 1, $cuenta);
-
-if ($cuenta !== 1) {
+// sustitucion por posicion, no por preg_replace: el propio hash contiene
+// "$2y$10$" y en la cadena de reemplazo de PCRE esas secuencias son
+// backreferences que truncarian el hash.
+$ini = strpos($src, 'const CLAVE_HASH = ');
+$fin = $ini === false ? false : strpos($src, ';', $ini);
+if ($ini === false || $fin === false) {
     fwrite(STDERR, "no se encontro const CLAVE_HASH en instalar.php\n");
+    exit(1);
+}
+$nuevo = substr($src, 0, $ini) . "const CLAVE_HASH = '" . $hash . "'"
+    . substr($src, $fin);
+
+if (!password_verify($clave, $hash)) {
+    fwrite(STDERR, "el hash generado no verifica la clave: no se guarda\n");
     exit(1);
 }
 if (file_put_contents($f, $nuevo) === false) {

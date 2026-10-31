@@ -1,0 +1,30 @@
+# GeoMetropolitano · endurecimiento para Apache/LiteSpeed (Hostinger).
+# Sin rewrites ni redirecciones: la app funciona igual; solo se oculta lo privado.
+
+Options -Indexes
+
+# Carpetas de control de versiones:403 con regla interna (FilesMatch solo ve
+# el nombre final del fichero, no la ruta). [F] devuelve403, no redirige.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule (^|/)\.(git|svn|hg|bzr)(/|$) - [F,L]
+</IfModule>
+
+# Estado de instalacion, claves y ficheros de configuracion sensibles.
+<FilesMatch "^(instalado\.lock|CLAVE\.txt|\.env.*|\.log|composer\.(json|lock)|package(-lock)?\.json)$">
+    Require all denied
+</FilesMatch>
+
+# Control de versiones y respaldos: jamas se sirven.
+<FilesMatch "^(\.git|\.svn|\.hg|\.bzr)">
+    Require all denied
+</FilesMatch>
+
+<FilesMatch "\.(sql|sqldump|dump|bak|swp|swo|orig|rej)$">
+    Require all denied
+</FilesMatch>
+
+# El propio .htaccess (Apache ya lo protege, aqui por si el hosting no).
+<Files "^\.ht">
+    Require all denied
+</Files>

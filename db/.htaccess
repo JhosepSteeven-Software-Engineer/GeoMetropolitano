@@ -1,0 +1,3 @@
+# db/ · dumps SQL (fuente de datos del sitio). Nunca se sirve por HTTP:
+# aunque alguien adivine el nombre, el contenido queda privado.
+Require all denied
