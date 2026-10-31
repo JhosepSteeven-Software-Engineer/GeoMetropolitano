@@ -22,6 +22,7 @@ Thumbs.db
 # Instalacion (Hostinger): credenciales, bloqueo y paquetes de entrega.
 # Se generan en la maquina que instala; jamas entran al repo ni al ZIP de la app.
 /config/conexion.php
+/config/.import_*.json
 /instalado.lock
 /db/geometropolitano.sql
 /db/geometropolitano.sql.gz

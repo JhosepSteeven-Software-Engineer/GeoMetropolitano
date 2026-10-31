@@ -8402,3 +8402,85 @@ y `.pop-kv b` aprende `overflow-wrap: anywhere` para que las clases largas
 
 `f7` re-ejecutado al cerrar la capa: **5/5** (BD limpia, 132 checks de API,
 58 de interfaz, 0 fallos).
+
+---
+
+## Entrega en hosting (DEVIOZ/Hostinger) — estado actual (2026-10-30)
+
+**Pedidos DEVIOZ pendientes de cerrar:** ZIP completo runnable, ZIP diferencial,
+SQL completo, clave privada, instrucciones, carpetas en `public_html/GeoMetropolitano/`
+(`https://devioz.com/GeoMetropolitano/`), PHP 8.2+/MySQL, `.htaccess` sin redirecciones
+a devioz.com, sin panel admin (no aplica), SQL que **no sobrescribe datos existentes**.
+
+### Hecho (commiteado y CI verde)
+
+- `eda8a34` — `api/index.php` compatible con MySQL 8 y listo para hosting:
+  - `cfg()` lee `config/conexion.php` (lo escribe `instalar.php`); fallback local
+    `localhost/root/geometropolitano` → nada cambia en desarrollo.
+  - `ST_Boundary` (inexistente en MySQL 8) → `ST_Distance(e.geom, d.geom)`;
+    equivalencia verificada en los 43 distritos sobre MariaDB (0 diferencias).
+  - `zona_de_punto`/`manzana_de_punto` sin subconsulta derivada (MySQL 8 la
+    materializa: 2,3 s → 0,27 s); resultados idénticos (6 puntos contrastados).
+  - `tools/api-check.mjs`: umbral del punto por motor — MariaDB 1,5 s /
+    MySQL 8 3,5 s.
+  - `config/.htaccess` (`Require all denied`) y `.gitignore` ampliado
+    (`config/conexion.php`, `config/.import_*.json`, `instalado.lock`,
+    `db/geometropolitano.sql*`, ZIPs, `hostinger/`).
+  - CI run 41142210594 **success**; f7 local 5/5 (MariaDB) y 132/132 + 58/58
+    contra MySQL 8.0.46.
+
+### Hallazgo importante (MySQL 8)
+
+MySQL 8.0.46 **no usa índices espaciales** en ningún predicado MBR:
+`possible_keys: NULL` incluso con el ejemplo textual del manual (InnoDB y
+MyISAM, formas `MBRContains(col,cte)` y `MBRContains(cte,col)`, WKB hex,
+variables de sesión). Bug #107320 está fijado desde 8.0.30, así que es
+comportamiento del build; MariaDB 10.4 sí usa el índice (~2 ms). Consecuencia:
+el umbral de `api-check` es consciente del motor (ver arriba).
+
+### En curso (Fase B — `instalar.php`)
+
+Escrito `instalar.php` (autónomo, PHP 8.2, sin dependencias) con los3 pasos:
+1. Clave privada (`password_verify` contra `CLAVE_HASH` embebido; actual:
+   **`GeoMetropolitano-DEVIOZ-2026`** — regenerar con `php tools/clave.php "..."`,
+   script **aún no escrito**) + host/puerto/BD/usuario/clave/URL + botón probar:
+   aborta con **409 si la BD destino ya tiene tablas** (nunca sobrescribe),
+   crea la BD si no existe, detecta `db/geometropolitano.sql(.gz)`.
+2. Import por trozos AJAX de 3 MB con parser de sentencias propio (comillas,
+   backticks, comentarios), offset guardado **tras cada sentencia ejecutada** en
+   `config/.import_<hash>.json` → reanudable e idempotente.
+3. Finalizar: verifica que todas las tablas del dump existen y que
+   `distrito`/`manzana`/`empresa` tienen filas, escribe `config/conexion.php`
+   (0640), `instalado.lock` y se **autodestruye**.
+
+Bugs ya corregidos en `instalar.php`: `accion` leído del body JSON (antes solo
+`$_POST`), heredoc en las pantallas (las comillas de HTML/JS rompían el string),
+offset de reanudación (`tell - strlen(pendiente)`) y estados de comillas.
+
+### Pendiente (orden de ejecución)
+
+1. Terminar la prueba e2e de `instalar.php` con curl: borrar la BD de prueba
+   **`geo_inst_prueba`** (queda a medias, 2 tablas), `probar` → `importar`
+   (bucle) → `finalizar`, comprobar 21 tablas + conteos + config + lock +
+   autodestrucción; luego restaurar `instalar.php`, borrar `config/conexion.php`,
+   `instalado.lock`, progreso y dropear `geo_inst_prueba`.
+2. `tools/clave.php` (regenerar `CLAVE_HASH` dentro de `instalar.php`).
+3. f7 5/5 → commit → CI verde.
+4. Fase C: `.htaccess` raíz (`Options -Indexes`, denegar `/db`, `/config`,
+   `*.sql*`, `.git*`, sin rewrites externos).
+5. Fase D:5 entregables (ZIP completo runnable sin `tools/`/`MAÑANA.md`/`.git*`,
+   ZIP diferencial, `db/geometropolitano.sql(.gz)`, `CLAVE.txt`,
+   `INSTALACION.md`) en `hostinger/` (gitignorado).
+6. Fase E: e2e final (instalación limpia + interfaz) y entrega.
+
+### Avisos operativos
+
+- El dump de datos **se regenera** con
+  `mysqldump -uroot --single-transaction --quick --skip-lock-tables --hex-blob
+  --skip-add-drop-table --default-character-set=utf8mb4 --net-buffer-length=1048576
+  --skip-comments geometropolitano` → 203.950.103 B (~194 MB), gz 57.587.466 B;
+  sentencia máxima ~1,05 MB (< 16 MB de `max_allowed_packet` en Hostinger).
+- `/tmp/opencode` **se vacía entre sesiones**: no guardar allí artefactos
+  necesarios (así se perdió `instalar.php.bak`).
+- LAMPP se cae cada cierto tiempo: `sudo /opt/lampp/lampp start`
+  (contraseña sudo en el chat → rotarla al terminar).
