@@ -8496,12 +8496,25 @@ Bugs de esta tanda, ya corregidos:
 ### Pendiente (orden de ejecución)
 
 1. ~~Fase B (instalar.php e2e + tools/clave.php)~~ **hecho**.
-2. Fase C: `.htaccess` raíz (`Options -Indexes`, denegar `/db`, `/config`,
-   `*.sql*`, `.git*`, sin rewrites externos).
-3. Fase D:5 entregables (ZIP completo runnable sin `tools/`/`MAÑANA.md`/`.git*`,
-   ZIP diferencial, `db/geometropolitano.sql(.gz)`, `CLAVE.txt`,
-   `INSTALACION.md`) en `hostinger/` (gitignorado).
-4. Fase E: e2e final (instalación limpia + interfaz) y entrega.
+2. ~~Fase C (`.htaccess` raíz y `db/.htaccess`)~~ **hecho**: `-Indexes`,
+  403 en `.git/`, `*.sql`, `instalado.lock`, `CLAVE.txt`, `INSTALACION.md`
+   (verificado con curl:403 en bloqueados,200 en app y API).
+3. ~~Fase D (5 entregables)~~ **hecho** en `hostinger/` (gitignorado):
+   `GeoMetropolitano-completo.zip` (57,5 MB: app + instalador + dump,
+  23 entradas, sin `.git`/`tools`/`MAÑANA.md`/carpetas de construcción),
+   `GeoMetropolitano-diferencial.zip` (15 KB: `instalar.php`, `.htaccess`,
+   `db/.htaccess`, `INSTALACION.md`, `db/CLAVE.txt`), `geometropolitano.sql.gz`,
+   `db/CLAVE.txt` (clave `GeoMetropolitano-DEVIOZ-2026`), `INSTALACION.md`.
+   Criterios elegidos por DEVIOZ: base del diferencial = `eda8a34`;
+   `INSTALACION.md` solo en la entrega (no público).
+4. ~~Fase E (e2e final con el ZIP)~~ **hecho**: clon en `/e2e/` servido por
+   Apache → `probar`/`importar` (51 peticiones)/`finalizar` → conteos exactos,
+   autodestrucción **solo del clon** (con `__FILE__`), API del clon apuntando a
+   `geo_e2e_final`,403 en dumps/CLAVE/INSTALACION, re-subida del instalador →
+   pantalla «ya instalado»200 y acciones410. Luego limpieza completa (clon y
+   BD borradas; principal en `geometropolitano`).
+5. **Subida a Hostinger** (tarea del cliente, con `INSTALACION.md`) y
+   verificación en `https://devioz.com/GeoMetropolitano/`.
 
 ### Avisos operativos
 
