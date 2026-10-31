@@ -10,8 +10,9 @@ Options -Indexes
     RewriteRule (^|/)\.(git|svn|hg|bzr)(/|$) - [F,L]
 </IfModule>
 
-# Estado de instalacion, claves y ficheros de configuracion sensibles.
-<FilesMatch "^(instalado\.lock|CLAVE\.txt|\.env.*|\.log|composer\.(json|lock)|package(-lock)?\.json)$">
+# Estado de instalacion, claves, instrucciones y ficheros de configuracion
+# sensibles: jamas por HTTP (INSTALACION.md y CLAVE.txt solo se entregan).
+<FilesMatch "^(instalado\.lock|CLAVE\.txt|INSTALACION\.md|\.env.*|\.log|composer\.(json|lock)|package(-lock)?\.json)$">
     Require all denied
 </FilesMatch>
 
