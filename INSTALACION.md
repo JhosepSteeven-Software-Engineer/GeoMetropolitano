@@ -13,7 +13,7 @@ instala desde el navegador con la **clave privada**.
 | PHP | 8.2 o superior (mysqli) |
 | MySQL o MariaDB | 5.7+ / 10.4+ (InnoDB) |
 | Espacio | ~120 MB (proyecto + base de datos) |
-| Subida de ficheros | el ZIP completo pesa ~57 MB (Hostinger permite hasta 1024 MB) |
+| Subida de ficheros | el ZIP completo pesa ~50 MB (Hostinger permite hasta 1024 MB) |
 | Otros | sin composer, cron ni node: solo subir y abrir el instalador |
 
 En Hostinger (plan Premium, LiteSpeed) funciona tal cual. Si el servidor es
@@ -25,7 +25,7 @@ otro, comprueba `Options -Indexes` y `.htaccess` habilitados.
 |---|---|
 | `GeoMetropolitano-completo.zip` | Todo el sitio listo: app + instalador + `db/geometropolitano.sql.gz`. Un solo upload. |
 | `GeoMetropolitano-diferencial.zip` | Solo lo nuevo respecto de la versión auditada: `instalar.php`, `.htaccess`, `db/.htaccess`, `INSTALACION.md`. Para quien ya tenga la app subida. |
-| `geometropolitano.sql.gz` | La base de datos (54,9 MB comprimidos, 194 MB al descomprimir) suelta, por si prefieres importarla con phpMyAdmin. |
+| `geometropolitano.sql.gz` | La base de datos (50 MB comprimidos, 142 MB al descomprimir; incluye `minedu_local` y las columnas de demanda) suelta, por si prefieres importarla con phpMyAdmin. |
 | `db/CLAVE.txt` | La **clave privada** de instalación. Guárdala fuera del servidor. |
 | `INSTALACION.md` | Este documento. |
 
