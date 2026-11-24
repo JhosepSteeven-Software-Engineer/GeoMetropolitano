@@ -17,6 +17,8 @@ declare(strict_types=1);
  *  api/?action=resumen&ubigeo=150122                 -> poblacion, manzanas, empresas
  *  api/?action=fuentes                               -> catalogo de fuentes (F1) + diccionario
  *      agrupado por tabla, con categoria, unidad y fuente de cada columna
+ *  api/?action=minedu[&ubigeo=150122]                 -> alumnos/docentes por local y distrito
+ *      (padron ESCALE completo; base de la futura dimension Demanda)
  *  api/?action=saturacion&ubigeo=150122              -> indicadores por km2 y estrato
  *      &idmanzana=150131001000010[&secuencia=1][&rubro=salud]
  *                           modo manzana (G4/H1): entorno con radio por rubro
@@ -74,6 +76,14 @@ const RADIOS_RUBRO_M = [
     'financiero'  => 1200,
     'otros'       => 400,
 ];
+/** Rubros con ajuste de demanda en la formula F4 (los 6 del selector). */
+const RUBROS_FICHA = ['cuidado', 'gastronomia', 'alimentos', 'salud', 'financiero', 'automotriz'];
+/** Mismo contrato que el ETL: afinidad de la demanda cautiva por rubro. */
+const AFINIDAD_DEMANDA = [
+    'gastronomia' => 1.00, 'cuidado' => 0.60, 'alimentos' => 0.50,
+    'salud' => 0.35, 'financiero' => 0.20, 'automotriz' => 0.05,
+];
+const BONO_DEMANDA_MAX = 12;
 
 function db(): mysqli
 {
@@ -245,9 +255,9 @@ function radio_por_rubro(string $rubro): int
  *   entorno   : manzanas cuyo centroide cae dentro del radio (poblacion, hogares)
  *   competencia: locales del radio (y del rubro activo si se pasa)
  *   ratio     : locales por 1.000 hab vs media de Lima -> oportunidad alta/media/baja
- * Termina emitiendo la respuesta con salida().
+ * Devuelve el arreglo para que `action=ficha` lo reutilice sin duplicar SQL.
  */
-function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro): void
+function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro): array
 {
     $d = db();
     $radio = radio_por_rubro($rubro);
@@ -289,7 +299,8 @@ function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro)
     if ($rubro !== '') {
         $sql = 'SELECT COUNT(*) locales, COALESCE(SUM(g.rubro = ?),0) del_rubro
                 FROM empresa e JOIN giro g ON g.id = e.giro_id
-                WHERE e.geom IS NOT NULL AND e.lat IS NOT NULL AND e.lng IS NOT NULL
+                WHERE e.activa = 1 AND e.geom IS NOT NULL
+                  AND e.lat IS NOT NULL AND e.lng IS NOT NULL
                   AND e.lng BETWEEN ? AND ? AND e.lat BETWEEN ? AND ?
                   AND ST_Distance_Sphere(e.geom, ST_GeomFromText(?)) <= ?';
         $tipos = 'sddddsd';
@@ -297,7 +308,8 @@ function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro)
     } else {
         $sql = 'SELECT COUNT(*) locales, 0 del_rubro
                 FROM empresa e
-                WHERE e.geom IS NOT NULL AND e.lat IS NOT NULL AND e.lng IS NOT NULL
+                WHERE e.activa = 1 AND e.geom IS NOT NULL
+                  AND e.lat IS NOT NULL AND e.lng IS NOT NULL
                   AND e.lng BETWEEN ? AND ? AND e.lat BETWEEN ? AND ?
                   AND ST_Distance_Sphere(e.geom, ST_GeomFromText(?)) <= ?';
         $tipos = 'ddddsd';
@@ -335,7 +347,7 @@ function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro)
     $oportunidad = $saturacion === null ? null
         : ($saturacion < 0.7 ? 'alta' : ($saturacion <= 1.3 ? 'media' : 'baja'));
 
-    salida([
+    return [
         'ok'        => true,
         'modo'      => 'manzana',
         'idmanzana' => $m['idmanzana'],
@@ -369,7 +381,7 @@ function saturacion_manzana(string $idmanzana, string $secuencia, string $rubro)
             'oportunidad'        => $oportunidad,
             'umbrales'           => ['alta' => '<0.7', 'media' => '0.7-1.3', 'baja' => '>1.3'],
         ],
-    ]);
+    ];
 }
 
 /** mysqli devuelve todo como string; aqui se devuelven numeros de verdad. */
@@ -484,6 +496,171 @@ function manzana_de_punto(mysqli $d, float $lng, float $lat): ?array
             'ubigeo' => (string)$row[2], 'estrato' => (int)$row[3]];
 }
 
+/**
+ * Ficha de una manzana en una sola respuesta: F2 (localizacion), F3 (insumos),
+ * 4a/4c (accesibilidad y demanda), F4 (ioc desglosado por rubro), G4 (entorno
+ * competitivo), uso de suelo, comparadores y procedencia. Es la base de la
+ * ficha HTML y del PDF; evita que el front haga 4 peticiones y reconciliarlas.
+ */
+function ficha_manzana(string $idmanzana, string $secuencia, string $rubro): array
+{
+    $d = db();
+    $sec = (int)$secuencia;
+    $columnas = [
+        'm.idmanzana', 'm.secuencia', 'm.ubigeo', 'm.ubigeo_geom', 'di.nombre AS distrito',
+        'm.estrato', 'm.n_hogar', 'm.n_pob', 'm.pip',
+        'ST_X(ST_Centroid(m.geom)) AS lng', 'ST_Y(ST_Centroid(m.geom)) AS lat',
+        'i.pob_total', 'i.area_km2', 'i.pob_densidad_km2', 'i.viviendas',
+        'i.idx_calidad_vivienda', 'i.n_locales', 'i.locales_por_km2', 'i.locales_por_1000hab',
+        'i.accesibilidad', 'i.n_ancla_radio', 'i.n_salud', 'i.n_educacion', 'i.n_transporte',
+        'i.n_servicios', 'i.n_ocio', 'i.n_deporte', 'i.n_turismo',
+        'i.n_educ_radio', 'i.alumnos_radio', 'i.docentes_radio', 'i.demanda',
+        'i.uso', 'i.uso_zona', 'i.uso_comercio',
+        's.confianza', 's.ioc_base', 's.acc', 's.dem',
+    ];
+    foreach (RUBROS_FICHA as $r) {
+        $columnas[] = "s.comp_{$r}";
+        $columnas[] = "s.sat_{$r}";
+        $columnas[] = "s.ioc_{$r}";
+    }
+    $st = $d->prepare(
+        'SELECT ' . implode(', ', $columnas) . '
+           FROM manzana m
+           LEFT JOIN distrito di ON di.ubigeo = m.ubigeo
+           LEFT JOIN manzana_indicador i ON i.manzana_id = m.id
+           LEFT JOIN manzana_score s ON s.manzana_id = m.id
+          WHERE m.idmanzana = ? AND m.secuencia = ?'
+    );
+    $st->bind_param('si', $idmanzana, $sec);
+    $st->execute();
+    $f = $st->get_result()->fetch_assoc();
+    $st->close();
+    if (!$f) {
+        error_api('manzana no encontrada: ' . $idmanzana . ' (secuencia ' . $secuencia . ')', 404);
+    }
+    $enteros = ['secuencia', 'estrato', 'n_hogar', 'n_pob', 'pip', 'pob_total', 'viviendas',
+                'n_locales', 'n_ancla_radio', 'n_salud', 'n_educacion', 'n_transporte',
+                'n_servicios', 'n_ocio', 'n_deporte', 'n_turismo', 'n_educ_radio',
+                'alumnos_radio', 'docentes_radio', 'uso_comercio'];
+    $reales = ['lng', 'lat', 'area_km2', 'pob_densidad_km2', 'idx_calidad_vivienda',
+               'locales_por_km2', 'locales_por_1000hab', 'accesibilidad', 'demanda',
+               'ioc_base', 'acc', 'dem'];
+    foreach (RUBROS_FICHA as $r) {
+        $enteros[] = "comp_{$r}";
+        $reales[] = "sat_{$r}";
+        $reales[] = "ioc_{$r}";
+    }
+    $f = castear($f, $enteros, $reales);
+
+    $nombres = [
+        'cuidado' => 'Cuidado personal', 'gastronomia' => 'Gastronomía',
+        'alimentos' => 'Alimentos', 'salud' => 'Salud',
+        'financiero' => 'Financiero', 'automotriz' => 'Automotriz',
+    ];
+    $desglose = [];
+    foreach (RUBROS_FICHA as $r) {
+        $base = (float)($f['ioc_base'] ?? 0);
+        $sat = (float)$f["sat_{$r}"];
+        $dem = (float)($f['dem'] ?? 0);
+        $afin = AFINIDAD_DEMANDA[$r];
+        $descuento = round(30 * $sat, 2);
+        $bono = round(BONO_DEMANDA_MAX * $afin * $dem / 100, 2);
+        $desglose[$r] = [
+            'rubro' => $r, 'nombre' => $nombres[$r], 'afinidad' => $afin,
+            'competidores' => (int)$f["comp_{$r}"],
+            'saturacion' => round($sat, 3),
+            'descuento' => -$descuento, 'bono' => $bono,
+            'ioc' => round(max(0.0, min(100.0, $base - $descuento + $bono)), 2),
+        ];
+    }
+
+    // Comparadores con la MISMA base (manzanas con score), para no mezclar
+    // promedios de poblacion con promedios de indice.
+    $promedio = static function (?string $ubigeo) use ($d, $rubro): array {
+        $extra = $rubro !== ''
+            ? ', ROUND(AVG(s.ioc_' . $rubro . '), 2) AS ioc_r, ROUND(AVG(s.sat_' . $rubro . '), 3) AS sat_r'
+            : '';
+        $sql = 'SELECT COUNT(*) AS manzanas, ROUND(AVG(s.ioc_base), 2) AS ioc_base,
+                       ROUND(AVG(s.acc), 2) AS acc, ROUND(AVG(s.dem), 2) AS dem' . $extra
+             . ' FROM manzana_score s JOIN manzana_indicador i ON i.manzana_id = s.manzana_id'
+             . ($ubigeo !== null ? ' WHERE s.ubigeo = ?' : '');
+        $q = $d->prepare($sql);
+        if ($ubigeo !== null) {
+            $q->bind_param('s', $ubigeo);
+        }
+        $q->execute();
+        $r = $q->get_result()->fetch_assoc();
+        $q->close();
+        return castear($r, ['manzanas'], ['ioc_base', 'acc', 'dem', 'ioc_r', 'sat_r']);
+    };
+
+    $procedencia = $d->query(
+        "SELECT CONCAT(d.tabla, '.', d.columna) AS clave, d.descripcion,
+                f.clave AS fuente, f.organizacion, f.licencia
+           FROM diccionario d LEFT JOIN fuente f ON f.id = d.fuente_id
+          WHERE (d.tabla = 'manzana' AND d.columna IN ('estrato', 'pip', 'n_pob'))
+             OR (d.tabla = 'manzana_indicador' AND d.columna IN ('alumnos_radio', 'accesibilidad', 'uso_zona'))
+             OR (d.tabla = 'manzana_score' AND d.columna = 'ioc_base')"
+    )->fetch_all(MYSQLI_ASSOC);
+
+    return [
+        'ok' => true,
+        'idmanzana' => $f['idmanzana'],
+        'secuencia' => $f['secuencia'],
+        'rubro' => $rubro !== '' ? $rubro : null,
+        'ficha' => [
+            'ubigeo' => $f['ubigeo'], 'ubigeo_geom' => $f['ubigeo_geom'],
+            'distrito' => $f['distrito'], 'estrato' => $f['estrato'],
+            'confianza' => $f['confianza'], 'pip' => $f['pip'],
+            'centro' => ['lng' => $f['lng'], 'lat' => $f['lat']],
+            'poblacion' => $f['n_pob'], 'hogares' => $f['n_hogar'],
+            'viviendas' => $f['viviendas'], 'area_km2' => $f['area_km2'],
+            'pob_densidad_km2' => $f['pob_densidad_km2'],
+            'idx_calidad_vivienda' => $f['idx_calidad_vivienda'],
+            'n_locales' => $f['n_locales'], 'locales_por_km2' => $f['locales_por_km2'],
+            'locales_por_1000hab' => $f['locales_por_1000hab'],
+            'uso' => [
+                'tipo' => $f['uso'], 'zona' => $f['uso_zona'],
+                'comercio_nivel' => $f['uso_comercio'],
+                'comercio_txt' => $f['uso_comercio'] === null ? 'sin zonificación'
+                    : ($f['uso_comercio'] == 2 ? 'permitido pleno'
+                        : ($f['uso_comercio'] == 1 ? 'permitido condicionado' : 'no permitido')),
+            ],
+            'demanda' => [
+                'locales' => $f['n_educ_radio'], 'alumnos' => $f['alumnos_radio'],
+                'docentes' => $f['docentes_radio'], 'percentil' => $f['demanda'],
+            ],
+            'accesibilidad' => [
+                'anclas_radio' => $f['n_ancla_radio'], 'percentil' => $f['accesibilidad'],
+                'por_tipo' => [
+                    'salud' => $f['n_salud'], 'educacion' => $f['n_educacion'],
+                    'transporte' => $f['n_transporte'], 'servicios' => $f['n_servicios'],
+                    'ocio' => $f['n_ocio'], 'deporte' => $f['n_deporte'],
+                    'turismo' => $f['n_turismo'],
+                ],
+            ],
+            'ioc' => [
+                'base' => $f['ioc_base'], 'acc' => $f['acc'], 'dem' => $f['dem'],
+                'por_rubro' => $desglose,
+            ],
+        ],
+        'comparacion' => [
+            'distrito' => $promedio((string)$f['ubigeo']),
+            'lima' => $promedio(null),
+        ],
+        'entorno' => saturacion_manzana($idmanzana, $secuencia, $rubro),
+        'procedencia' => $procedencia,
+        'metodo' => [
+            'ioc_base = 0,35*Mercado + 0,25*NSE + 0,20*Ecosistema + 0,20*Accesibilidad (percentiles 0..100)',
+            'ioc_<r> = clamp(0..100, ioc_base - 30*sat_<r> + 12*afin_<r>*dem/100)',
+            'competencia = locales activos del rubro dentro de la manzana; sat = percentil 0..1',
+            'demanda = alumnos de colegios MINEDU a <=300 m, percentil 0..100 (poblacion cautiva en horario escolar)',
+            'accesibilidad = anclas activas a <=500 m, percentil 0..100',
+            'entorno = manzanas y competidores activos dentro del radio por rubro (400 m sin rubro)',
+        ],
+    ];
+}
+
 $action = param('action', '/^[a-z_]+$/') ?: 'ayuda';
 
 switch ($action) {
@@ -504,8 +681,10 @@ switch ($action) {
                 'GET api/?action=indicadores[&ubigeo=150122]  (capa analitica F3, agregada por estrato)',
                 'GET api/?action=scoring[&ubigeo=150122][&rubro=gastronomia]  (indice de oportunidad comercial F4, por estrato)',
                 'GET api/?action=fuentes  (catalogo de datasets + diccionario de columnas)',
+                'GET api/?action=minedu[&ubigeo=150122]  (padron completo: alumnos/docentes por local y distrito)',
                 'GET api/?action=saturacion&ubigeo=150122',
                 'GET api/?action=saturacion&idmanzana=150131001000010[&secuencia=1][&rubro=salud]  (radio por rubro, 400 m por defecto)',
+                'GET api/?action=ficha&idmanzana=150131001000010[&secuencia=1][&rubro=gastronomia]  (ficha completa de la manzana: insumos, ioc desglosado, entorno, comparadores y procedencia)',
                 'GET api/?action=uso[&lat=-12.10&lng=-77.00]  (zona de uso de suelo en un punto)',
                 'GET api/?action=uso&idmanzana=150131001000010  (uso y permiso de comercio de la manzana)',
                 'GET api/?action=uso[&ubigeo=150122]  (reparto de manzanas por uso de suelo)',
@@ -521,11 +700,17 @@ switch ($action) {
                 . 'manzanas_geojson trae n_salud, n_educacion, n_transporte, n_servicios, '
                 . 'n_ocio, n_deporte, n_turismo, '
                 . 'n_ancla_radio (anclas en radio de 500 m del centroide) y acc por manzana',
+                '4c dimension: manzanas_geojson y action=indicadores traen n_educ_radio, '
+                . 'alumnos_radio, docentes_radio y demanda (percentil de alumnos de colegios '
+                . 'MINEDU a <=300 m); action=scoring expone dem por manzana',
                 'radio del entorno: ' . implode(' · ', array_map(
                     static function ($k, $v) { return $k . ' ' . $v . ' m'; },
                     array_keys(RADIOS_RUBRO_M),
                     RADIOS_RUBRO_M
                 )) . ' · sin rubro ' . RADIO_MANZANA_M . ' m',
+                'ficha: una sola respuesta con la manzana, el ioc desglosado por los 6 rubros '
+                . '(competidores activos, descuento y bono de demanda), el entorno del rubro, '
+                . 'el promedio del distrito y de Lima, y la procedencia de los campos',
                 'oportunidad: saturacion < 0.7 alta · 0.7-1.3 media · > 1.3 baja',
                 'permisos: action=uso trae la zonificacion vigente (OGIT) y el nivel de comercio '
                 . 'permitido (0 no · 1 condicionado · 2 pleno); manzanas_geojson y action=indicadores '
@@ -553,6 +738,9 @@ switch ($action) {
             $hay = $d->query("SHOW TABLES LIKE '$t'")->num_rows > 0;
             $conteos[$t] = $hay ? (int)$d->query("SELECT COUNT(*) FROM `$t`")->fetch_row()[0] : 0;
         }
+        $hayMinedu = $d->query("SHOW TABLES LIKE 'minedu_local'")->num_rows > 0;
+        $conteos['minedu_local'] = $hayMinedu
+            ? (int)$d->query('SELECT COUNT(*) FROM minedu_local')->fetch_row()[0] : 0;
         $hayInd = $d->query("SHOW TABLES LIKE 'manzana_indicador'")->num_rows > 0;
         $conteos['manzana_uso'] = $hayInd
             ? (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE uso IS NOT NULL')->fetch_row()[0]
@@ -643,8 +831,9 @@ switch ($action) {
                     i.n_locales, i.locales_por_km2,
                     i.accesibilidad, i.n_salud, i.n_educacion, i.n_transporte, i.n_servicios,
                     i.n_ocio, i.n_deporte, i.n_turismo, i.n_ancla_radio,
+                    i.n_educ_radio, i.alumnos_radio, i.docentes_radio, i.demanda,
                     i.uso, i.uso_zona, i.uso_comercio,
-                    s.acc,
+                    s.acc, s.dem,
                     ST_AsGeoJSON(m.geom, 6) AS g
              FROM manzana m
              LEFT JOIN manzana_score s ON s.manzana_id = m.id
@@ -670,7 +859,7 @@ switch ($action) {
                 $porUso['sin_zona'] = ($porUso['sin_zona'] ?? 0) + 1;
             }
             $reales = ['ioc_base', 'area_km2', 'pob_densidad_km2', 'idx_calidad_vivienda',
-                       'locales_por_km2', 'accesibilidad', 'acc'];
+                       'locales_por_km2', 'accesibilidad', 'acc', 'demanda', 'dem'];
             foreach ($ioc as $r) {
                 $reales[] = 'ioc_' . $r;
                 $reales[] = 'sat_' . $r;
@@ -678,7 +867,8 @@ switch ($action) {
             $feat[] = feature($g, castear($f,
                 ['estrato', 'n_hogar', 'n_pob', 'pip', 'secuencia', 'n_locales',
                  'n_salud', 'n_educacion', 'n_transporte', 'n_servicios',
-                 'n_ocio', 'n_deporte', 'n_turismo', 'n_ancla_radio', 'uso_comercio'], $reales));
+                 'n_ocio', 'n_deporte', 'n_turismo', 'n_ancla_radio', 'uso_comercio',
+                 'n_educ_radio', 'alumnos_radio', 'docentes_radio'], $reales));
         }
         arsort($porUso);
         salida(['ok' => true, 'ubigeo' => $ubigeo, 'criterio' => $real ? 'ubigeo_geom' : 'ubigeo',
@@ -871,7 +1061,7 @@ switch ($action) {
         $rubro     = rubro_param();
 
         if ($idmanzana !== '') {
-            saturacion_manzana($idmanzana, param('secuencia', '/^\d{1,3}$/') ?: '1', $rubro);
+            salida(saturacion_manzana($idmanzana, param('secuencia', '/^\d{1,3}$/') ?: '1', $rubro));
             break;
         }
 
@@ -931,6 +1121,19 @@ switch ($action) {
             ],
             'empresas'   => $empresas,
         ]);
+    }
+
+    /* -------------------------------------------------------------- ficha */
+    case 'ficha': {
+        $idmanzana = param('idmanzana', '/^[0-9A-Za-z]{1,18}$/');
+        if ($idmanzana === '') {
+            error_api('falta el parametro idmanzana');
+        }
+        $rubro = rubro_param();
+        if ($rubro !== '' && !in_array($rubro, RUBROS_FICHA, true)) {
+            error_api('rubro no valido para la ficha: ' . $rubro . ' (usa los 6 rubros del selector)');
+        }
+        salida(ficha_manzana($idmanzana, param('secuencia', '/^\d{1,3}$/') ?: '1', $rubro));
     }
 
     /* --------------------------------------------------------------- uso */
@@ -1108,6 +1311,10 @@ switch ($action) {
                     ROUND(AVG(accesibilidad),1) accesibilidad_media,
                     ROUND(AVG(CASE WHEN tiene_censo = 1 THEN idx_calidad_vivienda END), 1) idx_calidad,
                     ROUND(AVG(CASE WHEN tiene_censo = 1 AND area_km2 > 0 THEN pob_densidad_km2 END), 0) densidad_media,
+                    COALESCE(SUM(n_educ_radio),0) locales_educ_radio,
+                    COALESCE(SUM(alumnos_radio),0) alumnos_radio,
+                    COALESCE(SUM(docentes_radio),0) docentes_radio,
+                    ROUND(AVG(demanda),1) demanda_media,
                     COALESCE(SUM(uso IS NOT NULL),0) con_uso,
                     COALESCE(SUM(uso_comercio = 0),0) no_permitido,
                     COALESCE(SUM(uso_comercio = 1),0) condicionado,
@@ -1136,7 +1343,9 @@ switch ($action) {
                     COALESCE(SUM(n_ancla_radio),0) anclas_en_radio,
                     ROUND(AVG(accesibilidad),1) accesibilidad_media,
                     ROUND(AVG(CASE WHEN tiene_censo = 1 THEN idx_calidad_vivienda END), 1) idx_calidad,
-                    ROUND(AVG(CASE WHEN tiene_censo = 1 THEN locales_por_1000hab END), 2) locales_1000
+                    ROUND(AVG(CASE WHEN tiene_censo = 1 THEN locales_por_1000hab END), 2) locales_1000,
+                    COALESCE(SUM(alumnos_radio),0) alumnos_radio,
+                    ROUND(AVG(demanda),1) demanda_media
              FROM manzana_indicador $where
              GROUP BY estrato ORDER BY estrato",
             $args, $tipos);
@@ -1145,13 +1354,15 @@ switch ($action) {
         foreach ($porEstrato as $e) {
             $est[] = castear($e, ['estrato', 'manzanas', 'con_censo', 'pob', 'locales', 'anclas_salud',
                 'anclas_educacion', 'anclas_transporte', 'anclas_servicios',
-                'anclas_ocio', 'anclas_deporte', 'anclas_turismo', 'anclas_en_radio'], ['idx_calidad', 'locales_1000', 'accesibilidad_media']);
+                'anclas_ocio', 'anclas_deporte', 'anclas_turismo', 'anclas_en_radio', 'alumnos_radio'],
+                ['idx_calidad', 'locales_1000', 'accesibilidad_media', 'demanda_media']);
         }
         $tot = castear($tot, ['manzanas', 'con_censo', 'pob', 'viviendas', 'locales',
             'anclas_salud', 'anclas_educacion', 'anclas_transporte', 'anclas_servicios',
             'anclas_ocio', 'anclas_deporte', 'anclas_turismo', 'anclas_en_radio',
+            'locales_educ_radio', 'alumnos_radio', 'docentes_radio',
             'con_uso', 'no_permitido', 'condicionado', 'pleno'],
-            ['idx_calidad', 'densidad_media', 'accesibilidad_media']);
+            ['idx_calidad', 'densidad_media', 'accesibilidad_media', 'demanda_media']);
         $manzanas = (int)$tot['manzanas'];
         $conCenso = (int)$tot['con_censo'];
         $permisos = [
@@ -1183,6 +1394,9 @@ switch ($action) {
                 . 'accesibilidad = percentil 0..100 de n_ancla_radio (anclas en radio), '
                 . 'mientras que n_salud, n_educacion, n_transporte, n_servicios, n_ocio, '
                 . 'n_deporte y n_turismo son la contencion puntual',
+                '4c dimension: demanda cautiva = alumnos/docentes de locales educativos del padron '
+                . 'MINEDU completo a <=300 m del centroide (no solo los que faltan en OSM); '
+                . 'demanda = percentil 0..100 de alumnos_radio',
                 'uso de suelo (capa de permisos): uso, uso_zona y uso_comercio por manzana; '
                 . 'comercio 0 no permitido, 1 condicionado, 2 pleno (OGIT, zonificacion vigente 2026)',
             ],
@@ -1218,7 +1432,8 @@ switch ($action) {
                     ROUND(MIN(s.ioc_base), 1) ioc_min,
                     ROUND(MAX(s.ioc_base), 1) ioc_max,
                     ROUND(STDDEV(s.ioc_base), 1) ioc_desv,
-                    ROUND(AVG(s.acc), 1) acc_prom
+                    ROUND(AVG(s.acc), 1) acc_prom,
+                    ROUND(AVG(s.dem), 1) dem_prom
                     {$selRubro}
              FROM manzana_score s $where",
             $args, $tipos)[0];
@@ -1226,7 +1441,8 @@ switch ($action) {
         $porEstrato = geojson_columna($d,
             "SELECT s.estrato, COUNT(*) manzanas,
                     ROUND(AVG(s.ioc_base),1) ioc_prom,
-                    ROUND(AVG(s.acc),1) acc_prom
+                    ROUND(AVG(s.acc),1) acc_prom,
+                    ROUND(AVG(s.dem),1) dem_prom
                     {$selRubro}
              FROM manzana_score s $where
              GROUP BY s.estrato ORDER BY s.estrato",
@@ -1234,10 +1450,10 @@ switch ($action) {
 
         $est = [];
         foreach ($porEstrato as $e) {
-            $est[] = castear($e, ['estrato', 'manzanas'], ['ioc_prom', 'ioc_rubro', 'sat_rubro', 'acc_prom']);
+            $est[] = castear($e, ['estrato', 'manzanas'], ['ioc_prom', 'ioc_rubro', 'sat_rubro', 'acc_prom', 'dem_prom']);
         }
         $tot = castear($tot, ['manzanas', 'conf_alta'],
-            ['ioc_prom', 'ioc_min', 'ioc_max', 'ioc_desv', 'ioc_rubro', 'sat_rubro', 'acc_prom']);
+            ['ioc_prom', 'ioc_min', 'ioc_max', 'ioc_desv', 'ioc_rubro', 'sat_rubro', 'acc_prom', 'dem_prom']);
 
         salida([
             'ok'         => true,
@@ -1251,9 +1467,14 @@ switch ($action) {
                 'Accesibilidad (acc) = percentil 0..100 de las anclas de servicios a <=500 m del centroide '
                 . '(n_ancla_radio; salud RENIPRESS + educacion, transporte, servicios, ocio, '
                 . 'deporte y turismo OpenStreetMap)',
+                'Demanda (dem) = percentil 0..100 de alumnos de colegios MINEDU a <=300 m del centroide; '
+                . 'es poblacion cautiva en horario escolar, no residentes ni flujo peatonal',
+                'ioc_<r> = clamp(0..100, ioc_base - 30*sat_<r> + 12*afin_<r>*dem/100); '
+                . 'sat_<r> = percentil de competidores ACTIVOS del rubro en la manzana; '
+                . 'afin = 1,00 gastronomia · 0,60 cuidado · 0,50 alimentos · 0,35 salud · 0,20 financiero · 0,05 automotriz',
                 $rubro !== ''
-                    ? "ioc_{$rubro} = max(0, ioc_base - 30*sat_{$rubro}); sat_{$rubro} = percentil de competidores del rubro en la manzana"
-                    : 'rubro vacio: solo ioc_base, sin ajuste de competencia',
+                    ? "rubro={$rubro}: ioc_{$rubro} aplica la formula anterior"
+                    : 'rubro vacio: solo ioc_base, sin ajuste de competencia ni demanda',
                 "confianza 'alta' = 71.270 manzanas con censo; 'baja' = sin censo (Ecosistema + Accesibilidad)",
             ],
         ]);
@@ -1304,6 +1525,70 @@ switch ($action) {
             'por_tipo'      => $porTipo,
             'diccionario'   => $porTabla,
         ]);
+    }
+
+    /* ------------------------------------------------------------ minedu */
+    case 'minedu': {
+        $d = db();
+        $ubigeo = param('ubigeo', '/^\d{6}$/');
+        $where  = $ubigeo !== '' ? "WHERE m.ubigeo = '$ubigeo'" : '';
+
+        $r = $d->query(
+            "SELECT COUNT(*), COALESCE(SUM(m.instituciones),0), COALESCE(SUM(m.alumnos),0),
+                    COALESCE(SUM(m.docentes),0), COALESCE(SUM(m.secciones),0),
+                    COALESCE(SUM(m.alumnos > 0),0), COALESCE(SUM(m.imputado > 0),0)
+             FROM minedu_local m $where"
+        );
+        if (!$r) {
+            error_api('minedu resumen: ' . $d->error, 500);
+        }
+        $f = $r->fetch_row();
+
+        $porDistrito = $d->query(
+            "SELECT m.ubigeo, MAX(d.nombre) AS distrito, COUNT(*) AS locales,
+                    SUM(m.alumnos) AS alumnos, SUM(m.docentes) AS docentes
+             FROM minedu_local m LEFT JOIN distrito d ON d.ubigeo = m.ubigeo
+             $where GROUP BY m.ubigeo ORDER BY alumnos DESC"
+        )->fetch_all(MYSQLI_ASSOC);
+
+        $top = $d->query(
+            "SELECT m.codlocal, m.nombre, m.ubigeo, m.instituciones, m.alumnos, m.docentes,
+                    ST_X(m.geom) AS lng, ST_Y(m.geom) AS lat
+             FROM minedu_local m $where ORDER BY m.alumnos DESC LIMIT 10"
+        )->fetch_all(MYSQLI_ASSOC);
+        $top = array_map(
+            static fn($x) => castear($x, ['instituciones', 'alumnos', 'docentes'], ['lng', 'lat']),
+            $top
+        );
+        $porDistrito = array_map(
+            static fn($x) => castear($x, ['locales', 'alumnos', 'docentes'], []),
+            $porDistrito
+        );
+
+        salida([
+            'ok'      => true,
+            'ambito'  => $ubigeo !== '' ? $ubigeo : 'Lima Metropolitana',
+            'resumen' => [
+                'locales'        => (int)$f[0],
+                'instituciones'  => (int)$f[1],
+                'alumnos'        => (int)$f[2],
+                'docentes'       => (int)$f[3],
+                'secciones'      => (int)$f[4],
+                'con_matricula'  => (int)$f[5],
+                'imputados'      => (int)$f[6],
+            ],
+            'por_distrito' => $porDistrito,
+            'top_locales'  => $top,
+            'notas' => [
+                'minedu_local es el padron COMPLETO de locales activos con coordenadas; '
+                    . 'ancla (tipo=educacion) solo guarda los que OSM no cubria.',
+                'alumnos/docentes vienen de estadistica/talumno y tdocente del API ESCALE, '
+                    . 'sumados cuando varios codigos de institucion comparten un mismo local.',
+                'es poblacion cautiva en horario escolar, no residentes ni flujo peatonal: '
+                    . 'es la capa de la dimension Demanda ya integrada en manzana_indicador (300 m).',
+            ],
+        ]);
+        break;
     }
 
     default:

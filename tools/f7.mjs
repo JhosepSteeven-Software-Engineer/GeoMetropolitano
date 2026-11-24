@@ -1,12 +1,13 @@
 // F7 - Auditoria final integral GeoMetropolitano
 // Uso: node tools/f7.mjs      (sale con codigo != 0 si algo falla)
 //
-// Ordena las 5 verificaciones en un solo comando:
+// Ordena las 6 verificaciones en un solo comando:
 //   1. sintaxis de PHP y JS
 //   2. recursos locales referenciados por index.html (sin 404)
 //   3. auditoria de la base de datos (importar.php auditoria)
 //   4. auditoria de la API (api-check.mjs)
 //   5. auditoria de la interfaz (verify.mjs)
+//   6. generacion de un PDF real de la ficha (Chrome headless)
 
 import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -52,9 +53,11 @@ console.log(`raiz: ${RAIZ}\n`);
   const b = correr(PHP, ["-l", "tools/importar.php"]);
   const c = correr("node", ["--check", "js/app.js"]);
   const d = correr("node", ["--check", "js/config.js"]);
-  const fallos = [a, b, c, d].filter((r) => r.code !== 0);
+  const e = correr("node", ["--check", "js/ficha.js"]);
+  const g = correr("node", ["--check", "tools/reporte_pdf.mjs"]);
+  const fallos = [a, b, c, d, e, g].filter((r) => r.code !== 0);
   registrar("1. sintaxis PHP + JS", fallos.length === 0,
-    fallos.length ? fallos.length + " archivos con error" : "php -l x2 + node --check x2",
+    fallos.length ? fallos.length + " archivos con error" : "php -l x2 + node --check x4",
     fallos.map((f) => f.out).join("\n"));
 }
 
@@ -105,6 +108,31 @@ try {
   const grave = /FALLO GRAVE/.test(r.out);
   registrar("5. auditoria de la interfaz (verify)", r.code === 0 && !grave && (totalFail ?? 0) === 0,
     totalOk !== null ? `${totalOk} checks OK, ${totalFail ?? 0} fallos` : "no corrio", r.out);
+}
+
+/* 6 -------------------------------------------------------------- reporte PDF */
+{
+  const salida = "/tmp/opencode/f7-ficha.pdf";
+  const r = correr("node", ["tools/reporte_pdf.mjs", "150131001000010",
+    "gastronomia", salida], 180000);
+  let bytes = 0;
+  let firma = "";
+  try {
+    const buf = await readFile(salida);
+    bytes = buf.length;
+    firma = buf.subarray(0, 5).toString();
+  } catch {}
+  // pdftotext comprueba que la seccion 8 NO este recortada: antes solo salian
+  // "Campo" y "Qué mide" porque la tabla se iba fuera del papel A4.
+  const txt = correr("pdftotext", [salida, "-"], 60000);
+  const columnas8 = ["Campo", "Qué mide", "Fuente", "Organización", "Licencia"]
+    .every((c) => txt.out.includes(c))
+    && /minedu-escala/.test(txt.out) && /derivado/.test(txt.out);
+  registrar("6. reporte PDF de la ficha (Chrome headless)",
+    r.code === 0 && /PDF OK:/.test(r.out) && firma === "%PDF-" && bytes > 20000 && columnas8,
+    bytes ? `${bytes.toLocaleString("es-PE")} bytes · firma ${firma} · seccion 8 ${columnas8 ? "completa" : "RECORTADA"}`
+      : "no se genero el PDF",
+    r.out + (columnas8 ? "" : "\npdftotext: " + txt.out.slice(-2000)));
 }
 
 /* ---------------------------------------------------------------- veredicto */

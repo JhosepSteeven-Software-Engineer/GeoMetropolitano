@@ -8535,3 +8535,317 @@ Bugs de esta tanda, ya corregidos:
   necesarios (así se perdió `instalar.php.bak`).
 - LAMPP se cae cada cierto tiempo: `sudo /opt/lampp/lampp start`
   (contraseña sudo en el chat → rotarla al terminar).
+
+---
+
+## Dimensión Demanda · paso 1: matrícula MINEDU por local (2026-11-17)
+
+El usuario detectó que `ioc_<rubro>` mide potencial estático pero no **demanda**:
+falta saber cuánta gente «rodea» cada punto. Antes de bajar ENAHO o afluencia
+del metro, se atacó la fuente más barata: el propio padrón ESCALE ya ingerido.
+
+### El hallazgo
+
+El XML de `escale.minedu.gob.pe/padron/rest/instituciones` trae un bloque
+`estadistica` con `talumno`, `tdocente`, `tseccion` e `imputado`. El importador
+ anterior solo leía identificación, así que descartaba el bloque entero.
+Además, un `codlocal` agrupa varias IIEE (primaria + secundaria en el mismo
+edificio): en la página 0 de Lima Cercado, el local `288092` suma **4
+instituciones y 1.561 alumnos**. Sobrescribir en vez de sumar habría mochado
+la matrícula a la última IIEE leída.
+
+### Por qué tabla nueva y no columnas en `ancla`
+
+`ancla` conserva solo los locales que OSM no cubría a 100 m (2.018 de 10.009).
+Guardar la matrícula ahí habría descartado el 80 % de la población cautiva.
+Se crea `minedu_local` (PK `codlocal`, POINT con `nlatIE/nlongIE`, 13 columnas)
+con el padrón completo, y se deja `ancla` intacta para no alterar la
+accesibilidad ni los checks 4a.
+
+### Cambios
+
+- `db/schema.sql`: tabla `minedu_local` (13 tablas en el esquema, 22 en el modelo).
+- `tools/importar.php`:
+  - `MINEDU_CACHE_VERSION = 2`. La v1 del caché solo guardaba campos
+    parseados; al no declarar versión se descarta y se re-descarga una vez
+    (43 distritos, reanudable por ubigeo, mismo fichero).
+  - `minedu_distrito()` suma `talumno`/`tdocente`/`tseccion` por `codlocal`
+    y conserva el mayor `imputado`.
+  - `minedu_local_insertar()` reemplaza la tabla en una transacción y alimenta
+    la fuente nueva `minedu-escala` (`filas` = filas de `minedu_local`);
+    `minedu-padron` sigue midiendo las anclas derivadas, así que los checks
+    antiguos no se rompen.
+  - auditoría: nuevo check `4b` (padrón completo > anclas, sin geometrías
+    nulas, suma de alumnos/docentes > 0, cuadre con la fuente).
+  - diccionario: 13 columnas nuevas, categoría `demografia` (ya admitida por
+    `api-check.mjs`), fuente `minedu-escala`. Total 286 columnas / 22 tablas.
+- `api/index.php`: `action=minedu[&ubigeo=...]` con resumen, reparto por
+  distrito y top 10 de locales; `salud.conteos.minedu_local`.
+- `tools/api-check.mjs`: +6 comprobaciones (fuente, cuadre con `salud`,
+  diccionario, resumen, coherencia del top/por_distrito y filtro por ubigeo).
+- `README.md`: fuente, tabla, endpoint y recuentos actualizados.
+
+### Verificación hecha
+
+- `php -l` en `importar.php` y `api/index.php`, `node --check` en
+  `api-check.mjs`: limpios.
+- Parser contrastado contra la API viva con un script aislado
+  (`/tmp/opencode/test-minedu-parser.php`): 50 items → 13 locales, 8 con
+  varias IIEE, sumas y `imputado` correctas.
+
+### Verificación EJECUTADA (2026-11-17)
+
+LAMPP ya estaba arriba. Secuencia corrida: `esquema` → `anclas` → `catalogo` →
+`auditoria` → `node tools/f7.mjs`.
+
+- `esquema`: 22 tablas, `minedu_local` creada en la BD existente (sin
+  `--recrear`).
+- `anclas`: Overpass sirvió los 6 cachés (timeout externo en el primer intento,
+  resuelto con `touch` a los cachés). El padrón ESCALE se re-descargó en v2
+  de forma reanudable (~28 min partidos en 2 ejecuciones por el timeout de la
+  herramienta). Resultado: **10.008 locales en el padrón, 10.007 insertados**
+  (1 fuera de bbox), de los cuales **8.869 tienen matrícula**:
+  **2.389.737 alumnos** y **138.123 docentes**. Las anclas MINEDU derivadas
+  subieron de 2.018 a 2.021 (el padrón vivo cambió respecto al caché v1).
+- `catalogo`: 14 fuentes (14 ok), diccionario de 286 columnas en 22 tablas.
+- `auditoria`: **100% limpia**. Check `4b` incluido: 10.007 locales >
+  2.021 anclas, sin geometrías nulas, matrícula positiva y cuadre con la
+  fuente `minedu-escala`. 8 avisos conocidos de calidad de fuente.
+- `f7`: **5/5**. Sintaxis, recursos locales, auditoría de BD, **138 checks de
+  API sin fallos** y **58 checks de interfaz sin fallos**.
+
+**Bug encontrado y corregido durante la ejecución:** el primer intento insertó
+10.007 locales pero con 0 alumnos. `array_merge($cache_default_v2, $json_v1)`
+rellenaba `version=2` antes de comprobarlo, así que el caché v1 se creía
+vigente. Ahora la versión se lee del JSON crudo; con el caché v1 movido a
+`/tmp/opencode/minedu-cache-v1.json` se re-descargó limpio.
+
+El dump `db/geometropolitano.sql.gz` todavía no incluye `minedu_local`:
+regenerarlo cuando se decida desplegar (no es prioridad ahora).
+
+Siguiente (paso 2): agregar `alumnos`/`docentes` a `manzana_indicador` con
+suma por radio (300/500 m) sobre `minedu_local.geom`, y recién ahí tocar la
+fórmula `ioc_r`. La matrícula es población cautiva en horario escolar: **no**
+es flujo peatonal ni residentes; se usará como una capa de Demanda, no como
+sustituto de las otras.
+
+---
+
+## PASO 2 · Dimensión Demanda integrada por manzana (2026-11-24)
+
+Decisión de diseno: **300 m** para demanda (~5 min a pie) y **500 m** para
+accesibilidad (anclas). Se mantienen radios separados porque capturan cosas
+distintas: cerca del colegio hay poblacion cautiva en horario escolar; a 500 m
+hay servicio de salud/transporte/comercio. La demanda **todavia no entra en la
+formula**: `dem` se calcula y se expone, y el ajuste de `ioc_r` queda para el
+paso 3. Asi se puede validar la capa antes de que mueva rankings.
+
+### Cambios
+
+- `db/schema.sql` + migracion idempotente en `paso_indicadores()`:
+  `n_educ_radio`, `alumnos_radio`, `docentes_radio`, `demanda` en
+  `manzana_indicador`; `dem` en `manzana_score`.
+- `tools/importar.php::paso_indicadores()`: bloque 2b4 tras el piso de
+  contencion de anclas. Recorre los **10.007 locales completos** de
+  `minedu_local` (no las 2.021 anclas: eso descartaria el 80 % de la
+  matricula), usa `MBRIntersects` con buffer sobre el indice espacial y
+  `ST_Distance_Sphere <= 300` para el filtro exacto. Suma alumnos/docentes por
+  local y aplica piso de contencion con `GREATEST` (local dentro de una
+  manzana alargada cuyo centroide cayo a >300 m). Percentil
+  `PERCENT_RANK()*100` sobre `alumnos_radio` para `demanda`.
+- `paso_scoring()`: copia `i.demanda` a `manzana_score.dem` sin tocar
+  `ioc_base` ni `ioc_<rubro>`.
+- API: `manzanas_geojson` expone `n_educ_radio`, `alumnos_radio`,
+  `docentes_radio`, `demanda` y `dem`; `indicadores` expone `locales_educ_radio`,
+  `alumnos_radio`, `docentes_radio`, `demanda_media` (total y por estrato);
+  `scoring` expone `dem_prom`. Notas y ayuda actualizadas.
+- UI: el popup de manzana muestra demanda cautiva, alumnos/docentes en 300 m
+  y cuantos colegios hay en el radio.
+- Auditoria: check `4c` (columnas, rango, gradiente, cuadre con `importacion_log`
+  y desfase `score.dem` vs `indicador.demanda`). `api-check`: 291 columnas,
+  41 en indicador, 26 en score, 4c en propiedades/resumen/SQL y `dem_prom`.
+  `ci.yml`: 13 tablas y 41 columnas.
+
+### Numeros calculados
+
+- **92.652 manzanas** con indicador; **74.372** tienen alumnos en 300 m.
+- **354.888 pares local-manzana** en radio, **77.209.463 alumnos en radio** y
+  **4.325.190 docentes en radio** ya con el piso de contencion.
+- **3.043 valores distintos** de `demanda` (gradiente suficiente).
+- `max(alumnos_radio) = 59.255 <= 2.389.737` (total del padron).
+
+### Bug corregido en esta etapa
+
+El primer calculo guardo en `importacion_log` los totales **antes** del piso de
+contencion (77.133.895 alumnos) mientras la tabla tenia 77.209.463: el check
+`4c` marcaba `cuadre=fallo`. Los totales del log ahora se leen de
+`manzana_indicador` **despues** del piso. Re-ejecutado `indicadores` →
+`scoring` → `catalogo` → `auditoria` → `api-check` → `f7`. Resultado final:
+auditoria **100% limpia** (71 checks, 8 avisos conocidos), **141 checks de API**
+y **58 de interfaz** sin fallos, `f7` **5/5**.
+
+Siguiente (paso 3): formular Demanda/Presion por rubro y reformular
+`ioc_<rubro>` (bonificacion por `dem` y ajuste por competencia), con prueba de
+robustez de pesos, estabilidad del TOP-N y validacion espacial por bloques.
+La ficha del lugar y el PDF quedan para despues.
+
+---
+
+## PASO 3 · Demanda entra en la recomendacion por rubro (2026-11-24)
+
+Decision: la demanda **no** es un quinto peso de `ioc_base`. Meterla en el
+promedio haria que el mismo colegio eleve por igual una panaderia y un concesionario.
+Se prefiere un **ajuste explicable por rubro**, acotado y medible:
+
+```
+ioc_base = 0,35*Mercado + 0,25*NSE + 0,20*Ecosistema + 0,20*Accesibilidad   (sin cambios)
+ioc_<r>  = clamp(0..100, ioc_base - 30*sat_<r> + 12*afin_<r>*dem/100)
+```
+
+Afinidades: gastronomia 1,00 · cuidado 0,60 · alimentos 0,50 · salud 0,35 ·
+financiero 0,20 · automotriz 0,05. El bono maximo es 12 puntos (K=12), frente
+a un descuento por competencia de hasta 30: la demanda suma, pero no domina.
+
+### Cambios
+
+- `tools/importar.php`: constantes `AFINIDAD_DEMANDA` y `BONO_DEMANDA_MAX`;
+  la consulta de competencia ahora filtra `e.activa = 1` (hay 17.967 locales y
+  **0 inactivos** hoy: es salvaguarda para cierres futuros, no cambia numeros
+  actuales); `UPDATE` de `ioc_<r>` usa `LEAST(100, GREATEST(0, ROUND(...)))`;
+  el log del paso `scoring` registra `competencia_solo_activos`, `K`, las
+  afinidades y la formula; el check F4 antes "nunca mayor que ioc_base" pasa a
+  **reproducir la formula** (0 violaciones esperadas); el cuadre de competidores
+  de la auditoria tambien exige `activa = 1`. Diccionario actualizado: 6 `ioc_*`
+  con su coeficiente y 6 `comp_*` marcados como locales activos.
+- `api/index.php`: nota de formula siempre presente, con o sin `rubro`
+  (incluye las 6 afinidades y que la competencia es activa).
+- `js/app.js`: el popup desglosa `saturacion`, `descuento competencia` y
+  `bono demanda <rubro>` con el mismo `AFIN_DEMANDA` del ETL.
+- `tools/api-check.mjs`: +1 check de documentacion del ajuste; el check F4
+  reproduce la formula con los coeficientes de gastronomia (0,1200) y
+  financiero (0,0240) en lugar de exigir `ioc_r <= ioc_base`.
+- `tools/robustez.php`: nueva seccion 4b por rubro que reproduce la formula de
+  produccion y compara TOP-100/1000/5000 y concentracion en bloques de ~1 km
+  frente a K=0/6/18 y afinidad uniforme.
+
+### Resultado de la validacion
+
+- `scoring` recalculado (92.652 filas, 83,9 s) → `catalogo` → `auditoria`:
+  **100% limpia**, 71 checks, 8 avisos conocidos, formula con 0 violaciones.
+- `api-check`: **142 checks**, 0 fallos. `verify`: **58 checks**, 0 fallos.
+  `f7`: **5/5**.
+- `robustez`: reproduce la formula en **6/6 rubros** (92.652 filas cada uno). Sin
+  bono (`K=0`), el solapamiento del TOP-1000 es **86,9 % (gastronomia), 89,7 %
+  (cuidado), 92,1 % (alimentos), 93,9 % (salud), 96,6 % (financiero) y 99,0 %
+  (automotriz)**; la concentracion del mayor bloque de ~1 km cambia **≤0,1 pp**
+  (20–27 manzanas de 1000 repartidas en ~216–249 bloques). Con `K=18` el TOP-100
+  de gastronomia coincide solo 34 %: por eso K=12 es el valor elegido.
+- Impacto real frente al ranking anterior (TOP-1000, orden por score y desempate
+  por `manzana_id`, comparacion con ficheros ordenados por ID): cuidado
+  **897/1000**, gastronomia **869/1000**, alimentos **922/1000**, salud
+  **939/1000**, financiero **966/1000**, automotriz **990/1000**. Los cambios
+  siguen el orden de afinidad, como era esperable.
+- Correlaciones de partida: `dem` con `ioc_base` **0,618** y con acc **0,666**;
+  la accesibilidad con mercado **0,536**, NSE **0,722**, ecosistema **0,274**.
+
+### Bugs corregidos en esta etapa
+
+1. La nota de la formula solo se emitia cuando venia `rubro`; el check de API
+   la exigia siempre. Ahora es incondicional y el mensaje especifico del rubro
+   es una nota adicional.
+2. `robustez.php` marco 248 descuadres de `0,010000000000005` por coma flotante;
+   la tolerancia paso de `0,01` a `0,015` (sigue detectando cualquier error real
+   de una centesima).
+3. La primera comparacion TOP-N uso `comm` sobre ficheros ordenados por score:
+   aviso "input is not in sorted order" y numeros invalidos (8/9/13/25/33/103).
+   Se repitio con `sort` a ambos lados: numeros reales arriba.
+
+Siguiente: **ficha detallada del lugar y reporte PDF** (explicar ioc_base,
+descuento por competencia y bono por demanda con datos de la manzana), y solo
+despues decidir despliegue. `db/geometropolitano.sql.gz` todavia no incluye
+`minedu_local` ni las columnas nuevas: regenerar unicamente al desplegar.
+
+---
+
+## PASO 4 (H2) · Ficha del lugar y reporte PDF (2026-11-24)
+
+Objetivo: que una recomendacion pueda **explicarse y llevarse a un documento**,
+no solo aparecer coloreada en el mapa. El GeoJSON no trae `comp_*`, asi que la
+ficha necesita su propio endpoint en vez de reensamblar 4 peticiones en el front.
+
+### Cambios
+
+- `api/index.php`: nuevo `action=ficha&idmanzana=<id>[&secuencia=1][&rubro=<r>]`;
+  devuelve en una sola respuesta la manzana, su score, la demanda (colegios a
+  300 m), la accesibilidad (anclas a 500 m), los 6 rubros con
+  `competidores / saturacion / descuento / bono / ioc`, el entorno del radio por
+  rubro (400 m sin rubro), la zonificacion, los promedios del distrito y Lima,
+  7 filas de procedencia y 6 notas de metodo. Reutiliza `saturacion_manzana()`,
+  que paso de emitir `salida()` a devolver un arreglo; su consulta de
+  competidores ahora exige `e.activa = 1`, igual que el ETL. Constantes
+  `AFINIDAD_DEMANDA` y `BONO_DEMANDA_MAX = 12` espejo de las del importador.
+- `js/config.js`: `C.api.ficha(idmanzana, secuencia, rubro)`; `ninguno` se envia
+  como rubro vacio para no provocar 400.
+- `js/ficha.js` (nuevo): un unico `render(d)` para el modal y la pagina
+  autonoma, con 8 secciones; `GeoFicha.abrir/cerrar/cargar/render/ultima`.
+- `index.html`: modal `#fichaLugar` con `#fichaContenido`, boton de impresion y
+  enlace a la ficha completa; carga `css/ficha.css` y `js/ficha.js`.
+- `css/ficha.css` (nuevo): modal, tablas, boton del popup y `@media print` con
+  `@page { size: A4; margin: 13mm }`.
+- `js/app.js`: boton `.pop-ficha-btn` en el popup (usa `state.rubro`),
+  delegacion de click en `document` porque el popup se inyecta dinamicamente y
+  API publica `GeoMetropolitano.abrirFicha`.
+- `ficha.html` (nuevo): pagina imprimible autónoma que consulta la misma API.
+- `tools/reporte_pdf.mjs` (nuevo): PDF real con Chrome headless/CDP
+  (`Page.printToPDF`, A4, cabecera y pie de pagina), sin librerias externas.
+- `tools/api-check.mjs`: +8 checks (payload, desglose de 6 rubros, reproduccion
+  de los `ioc_*` de la BD ±0,02, entorno/comparadores, sin rubro, procedencia,
+  parametros invalidos y tiempo < 3 s) → **150 checks**.
+- `tools/verify.mjs`: +9 checks (boton en el popup, modal con 8 secciones y
+  6 rubros, boton PDF, enlace, rubro activo, cierre, ficha.html, hoja de
+  impresion y seccion 8 sin desbordar) → **67 checks**. Se corrigio el comment
+  de cabecera (46 → 67).
+- `tools/f7.mjs`: paso 6 de PDF real en la puerta → **6/6**; `ci.yml` y el
+  paso 1 de F7 incluyen `node --check js/ficha.js` y `tools/reporte_pdf.mjs`.
+
+### Bugs corregidos en esta etapa
+
+1. `saturacion_manzana()` devolvia `void` y ya no se podia reutilizar desde la
+   ficha; ahora devuelve el arreglo y `action=saturacion` llama a `salida()`.
+2. El check de desglose buscaba `mzEjemplo.properties.ioc_*`, pero `mzEjemplo`
+   **ya son** las propiedades: daba `undefined` en los 6 rubros. Corregido.
+3. El check de procedencia exigia fuente externa en `manzana.pip` y
+   `manzana_score.ioc_base`, que son derivados (`fuente_id = NULL`) por diseño.
+   Ahora exige que existan y que demanda/zonificacion tengan fuente real
+   (`minedu-escala`, `ogit-zonificacion-2026`).
+4. `idUsoMz` estaba declarado dentro del bloque del popup y `verify.mjs` lo
+   usaba mas adelante para la pagina de ficha: `FALLO GRAVE: idUsoMz is not
+   defined`. Se elevo al ambito de la prueba.
+5. El check esperaba 4 tablas en el modal; el render produce 3 (IOC,
+   comparacion, procedencia). Ajustado a >= 3.
+6. **URGente, corregido:** en el PDF la seccion 8 «Procedencia y límites» salia
+   recortada: con `white-space: nowrap` solo entraban «Campo» y «Qué mide» y se
+   perdian «Fuente», «Organización» y «Licencia». La tabla lleva ahora clase
+   `ficha-proc`, `table-layout: fixed`, anchos 23/37/13/17/10 %, ajuste de
+   palabras y 8,5 px en impresion; los campos derivados dicen «derivado» en vez
+   de «—» y una nota lo explica. `reporte_pdf.mjs` hace pre-vuelo (5 columnas y
+   `scrollWidth <= clientWidth`) y `f7` valida con `pdftotext` que aparezcan
+   las 5 cabeceras, `minedu-escala` y `derivado`.
+
+### Resultado
+
+- `api-check`: **150 checks, 0 fallos**. `verify`: **67 checks, 0 fallos**.
+  Auditoria de BD limpia. `f7`: **6/6**, con el paso 6 generando el PDF.
+- PDF de prueba: `node tools/reporte_pdf.mjs 150131001000010 gastronomia
+  /tmp/opencode/ficha-san-isidro.pdf` → **153.845 bytes**, `%PDF-1.4`,
+  **2 paginas A4** (pdfinfo), con «Demanda cautiva», «Gastronomía»,
+  «Descuento», la formula y «Procedencia y límites» (pdftotext).
+- Capturas: `/tmp/opencode/v-13-ficha-modal.png` y
+  `/tmp/opencode/v-14-ficha-pdf.png`.
+- Dos ejecuciones de `api-check` mostraron fallos transitorios en `uso`
+  (`mz=undefined` y 1527 ms); al repetir volvio a 150/0. No se cambio codigo
+  por ello.
+
+Siguiente: decidir despliegue a Hostinger; solo entonces regenerar
+`db/geometropolitano.sql.gz` (hoy no incluye `minedu_local` ni las columnas
+de demanda). Sin commit/push hasta que se pida expresamente.

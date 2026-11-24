@@ -54,6 +54,10 @@ const USO_CLAVE = 'ogit-zonificacion-2026';
 // ACTIVAS a <=500 m del centroide de la manzana, y de ahi sale el percentil
 // `accesibilidad`. La contencion puntual (n_salud) sigue guardandose aparte.
 const RADIO_ANCLA_M = 500;
+// Radio de demanda cautiva (4c dimension): 300 m ~ 5 min a pie. Es mas corto
+// que el de accesibilidad porque captura a quien realmente puede consumir al
+// lado de un colegio, no solo a quien tiene un servicio a media cuadra.
+const RADIO_DEMANDA_M = 300;
 
 /**
  * Rubros que expone el selector de comercios del Top-Bar (G2/G5).
@@ -67,6 +71,21 @@ const RUBROS = [
     'financiero'  => 'Financiero',
     'automotriz'  => 'Automotriz',
 ];
+// 4c · Afinidad de la demanda cautiva por rubro (0..1). Un colegio genera
+// consumo frecuente de comida y cuidado personal, y muy poco de automotriz.
+// No es un peso del ioc_base: es un ajuste explicito por rubro para que el
+// ranking diga algo accionable, no solo donde hay mas gente.
+const AFINIDAD_DEMANDA = [
+    'gastronomia' => 1.00,
+    'cuidado'     => 0.60,
+    'alimentos'   => 0.50,
+    'salud'       => 0.35,
+    'financiero'  => 0.20,
+    'automotriz'  => 0.05,
+];
+// Bono maximo (puntos sobre 100) cuando la demanda es el percentil 100 y la
+// afinidad del rubro es 1. Conservador: no desplaza rankings por si solo.
+const BONO_DEMANDA_MAX = 12;
 
 /** Giros heredados de geobusiness: slug => rubro. Los demas quedan en 'otros'. */
 const GIROS_HEREDADOS = [
@@ -1233,6 +1252,13 @@ const OSM_ANCLA_CACHE_DIAS = 7;
 const MINEDU_CACHE_DIAS = 7;
 
 /**
+ * Versión del caché MINEDU. La v1 solo guardaba campos de identificación; la
+ * v2 añade alumnos/docentes/secciones/imputado. Si el fichero en disco no
+ * declara esta versión se descarga de nuevo (una sola vez, reanudable).
+ */
+const MINEDU_CACHE_VERSION = 2;
+
+/**
  * Radio de cobertura OSM para deduplicar un local MINEDU: si a menos de esta
  * distancia ya hay una ancla de educacion (OSM o un local MINEDU previo del
  * mismo grupo), el local se considera ya mapeado y no se inserta.
@@ -1419,6 +1445,15 @@ function minedu_distrito(string $ubi): array
             if ((string) ($it->estado->valor ?? '') !== 'Activo') {
                 continue;
             }
+            // estadistica/talumno y hermanos: population cautiva del local.
+            // Un codlocal puede agrupar varias IIEE (primaria + secundaria en
+            // el mismo edificio), así que se SUMA, nunca se sobrescribe.
+            $est = $it->estadistica ?? null;
+            $alumnos   = $est !== null ? max(0, (int)(string)($est->talumno  ?? 0)) : 0;
+            $docentes  = $est !== null ? max(0, (int)(string)($est->tdocente ?? 0)) : 0;
+            $secciones = $est !== null ? max(0, (int)(string)($est->tseccion ?? 0)) : 0;
+            $imputado  = $est !== null && isset($est->imputado) ? (int)(string)$est->imputado : null;
+
             if (!isset($locales[$codlocal])) {
                 $niveles = [];
                 foreach (($it->nivelModalidad ?? []) as $nm) {
@@ -1437,9 +1472,20 @@ function minedu_distrito(string $ubi): array
                     'lng'       => $lng,
                     'niveles'   => implode('|', array_keys($niveles)),
                     'instituciones' => 1,
+                    'alumnos'   => $alumnos,
+                    'docentes'  => $docentes,
+                    'secciones' => $secciones,
+                    'imputado'  => $imputado,
                 ];
             } else {
                 $locales[$codlocal]['instituciones']++;
+                $locales[$codlocal]['alumnos']   += $alumnos;
+                $locales[$codlocal]['docentes']  += $docentes;
+                $locales[$codlocal]['secciones'] += $secciones;
+                if ($imputado !== null && ($locales[$codlocal]['imputado'] === null
+                        || $imputado > $locales[$codlocal]['imputado'])) {
+                    $locales[$codlocal]['imputado'] = $imputado;
+                }
             }
         }
         $leidas += $cnt;
@@ -1466,15 +1512,27 @@ function minedu_distrito(string $ubi): array
 function minedu_locales(): array
 {
     $fich   = ANCLAS_DIR . '/.cache-minedu-padron.json';
-    $cache  = ['consultado' => null, 'completo' => false, 'ubigeos' => []];
+    $cache  = ['version' => MINEDU_CACHE_VERSION, 'consultado' => null, 'completo' => false, 'ubigeos' => []];
     $fresco = false;
     if (is_file($fich)) {
         $j = json_decode((string) file_get_contents($fich), true);
         if (is_array($j) && isset($j['ubigeos']) && is_array($j['ubigeos'])) {
+            // La version se lee del JSON crudo: array_merge con el default v2
+            // disfrazaría un caché v1 como vigente y perderíamos la matrícula.
+            $version = isset($j['version']) ? (int)$j['version'] : 1;
             $cache  = array_merge($cache, $j);
-            $fresco = !empty($cache['completo'])
+            $cache['version'] = $version;
+            $fresco = $version >= MINEDU_CACHE_VERSION && !empty($cache['completo'])
                 && (time() - (int) filemtime($fich)) < MINEDU_CACHE_DIAS * 86400;
         }
+    }
+    // La v1 no trae estadísticas: se descarta entera y se reanuda desde cero.
+    if ((int)($cache['version'] ?? 0) < MINEDU_CACHE_VERSION) {
+        aviso('minedu: caché sin alumnos/docentes (v'
+            . (int)($cache['version'] ?? 1) . ' -> v' . MINEDU_CACHE_VERSION . '), re-descargando el padrón');
+        $cache  = ['version' => MINEDU_CACHE_VERSION, 'consultado' => null,
+                   'completo' => false, 'ubigeos' => []];
+        $fresco = false;
     }
 
     $aplanar = function (array $cache): array {
@@ -1513,6 +1571,7 @@ function minedu_locales(): array
     foreach ($pend as $ubi) {
         $cache['ubigeos'][$ubi] = minedu_distrito($ubi);
         $cache['consultado']    = date('c');
+        $cache['version']       = MINEDU_CACHE_VERSION;
         $cache['completo']      = array_diff($ubigeos, array_keys($cache['ubigeos'])) === [];
         file_put_contents($fich, json_encode($cache, JSON_UNESCAPED_UNICODE));
         printf("  minedu %s: %d locales (%.0f s)\n",
@@ -1632,6 +1691,87 @@ function minedu_insertar(int $fid): array
         'fuera_bbox' => $fuera,
         'cubiertos'  => $cubiertos,
         'insertados' => $insert,
+    ];
+}
+
+/**
+ * Padrón MINEDU COMPLETO -> `minedu_local` (una fila por codlocal, con
+ * alumnos/docentes/secciones). Se guarda aparte de `ancla` porque esa tabla
+ * solo conserva los locales no cubiertos por OSM: descartar los otros nos
+ * quitaría el 80 % de la población cautiva que queremos medir.
+ * Idempotente: borra la tabla y la recarga en una sola transacción.
+ *
+ * @return array{locales:int, fuera_bbox:int, insertados:int, alumnos:int, docentes:int}
+ */
+function minedu_local_insertar(int $fid): array
+{
+    $d = db();
+    usar_bd($d);
+
+    $locales = minedu_locales();
+    [$s, $w, $n, $e] = bbox_distritos();
+
+    if ($d->query('DELETE FROM minedu_local') === false) {
+        fallo('minedu_local DELETE: ' . $d->error);
+    }
+
+    $st = $d->prepare(
+        'INSERT INTO minedu_local
+           (codlocal, ubigeo, nombre, direccion, area, niveles, instituciones,
+            alumnos, docentes, secciones, imputado, fuente_id, geom)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,ST_GeomFromText(?,0))'
+    );
+    if (!$st) {
+        fallo('minedu_local PREPARE: ' . $d->error);
+    }
+
+    $fuera    = 0;
+    $insert   = 0;
+    $alumnos  = 0;
+    $docentes = 0;
+
+    $d->query('START TRANSACTION');
+    foreach ($locales as $l) {
+        $lat = (float) $l['lat'];
+        $lng = (float) $l['lng'];
+        if ($lng < $w || $lng > $e || $lat < $s || $lat > $n) {
+            $fuera++;
+            continue;
+        }
+        $cod  = mb_substr((string)$l['codlocal'], 0, 40, 'UTF-8');
+        $ubi  = mb_substr((string)$l['ubigeo'], 0, 6, 'UTF-8');
+        $nom  = $l['nombre'] !== '' ? mb_substr($l['nombre'], 0, 200, 'UTF-8') : null;
+        $dir  = $l['direccion'] !== '' ? mb_substr($l['direccion'], 0, 250, 'UTF-8') : null;
+        $are  = $l['area'] !== '' ? mb_substr($l['area'], 0, 20, 'UTF-8') : null;
+        $niv  = $l['niveles'] !== '' ? mb_substr($l['niveles'], 0, 120, 'UTF-8') : null;
+        $alu  = max(0, (int)($l['alumnos'] ?? 0));
+        $doc  = max(0, (int)($l['docentes'] ?? 0));
+        $sec  = max(0, (int)($l['secciones'] ?? 0));
+        $ins  = max(0, (int)($l['instituciones'] ?? 0));
+        $imp  = isset($l['imputado']) && $l['imputado'] !== null ? (string)(int)$l['imputado'] : null;
+        $wkt  = sprintf('POINT(%.7f %.7f)', $lng, $lat);
+
+        // 6s (cod..niveles) + 4i + 1s (imputado) + 1i (fuente) + 1s (wkt)
+        $st->bind_param('ssssssiiiisis', $cod, $ubi, $nom, $dir, $are, $niv,
+            $ins, $alu, $doc, $sec, $imp, $fid, $wkt);
+        if (!$st->execute()) {
+            $st->close();
+            $d->query('ROLLBACK');
+            fallo('minedu_local INSERT ' . $cod . ': ' . $st->error);
+        }
+        $insert  += $st->affected_rows === 1 ? 1 : 0;
+        $alumnos += $alu;
+        $docentes += $doc;
+    }
+    $st->close();
+    $d->query('COMMIT');
+
+    return [
+        'locales'    => count($locales),
+        'fuera_bbox' => $fuera,
+        'insertados' => $insert,
+        'alumnos'    => $alumnos,
+        'docentes'   => $docentes,
     ];
 }
 
@@ -2533,9 +2673,53 @@ function paso_anclas(): void
         $fidMin = (int)$frMin[0];
     }
 
-    $tMin  = microtime(true);
-    $min   = minedu_insertar((int)$fidMin);
+    // 4b · padrón COMPLETO con estadísticas -> minedu_local. Fuente propia:
+    // `minedu-padron` sigue midiendo solo las anclas que OSM no cubría (2.018),
+    // mientras que aquí se conservan los 10.009 locales con su matrícula.
+    $claveEst = 'minedu-escala';
+    $stF7 = $d->prepare(
+        'INSERT INTO fuente (clave, nombre, organizacion, licencia, referencia, fichero, tamano_bytes,
+                             filas, estado, fecha_ingesta, notas)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)
+         ON DUPLICATE KEY UPDATE nombre=VALUES(nombre), organizacion=VALUES(organizacion),
+           licencia=VALUES(licencia), referencia=VALUES(referencia), notas=VALUES(notas)'
+    );
+    $nomEst = 'Padrón IIEE ESCALE — estadísticas por local (alumnos y docentes)';
+    $orgEst = 'MINEDU / ESCALE';
+    $licEst = 'Uso libre citando MINEDU (Ley 27806)';
+    $refEst = date('Y-m-d');
+    $fichEst = 'anclas/.cache-minedu-padron.json';
+    $tamEst  = is_file($fichEst) ? (int)filesize($fichEst) : null;
+    $notasEst = 'ESCALE: estadistica/talumno, tdocente, tseccion e imputado sumados por codlocal. '
+              . 'minedu_local = todos los locales activos con coords (no solo los que faltan en OSM).';
+    $filasEst = 0;
+    $estEst   = 'pendiente';
+    $fecEst   = null;
+    $stF7->bind_param('ssssssiisss', $claveEst, $nomEst, $orgEst, $licEst, $refEst,
+        $fichEst, $tamEst, $filasEst, $estEst, $fecEst, $notasEst);
+    $stF7->execute();
+    $stF7->close();
+
+    $fidEst = null;
+    $rfEst  = $d->query("SELECT id FROM fuente WHERE clave = '$claveEst'");
+    if ($rfEst && ($frEst = $rfEst->fetch_row())) {
+        $fidEst = (int)$frEst[0];
+    }
+
+    $tMin   = microtime(true);
+    $min    = minedu_insertar((int)$fidMin);
     $segMin = microtime(true) - $tMin;
+
+    $tEst   = microtime(true);
+    $estad  = minedu_local_insertar((int)$fidEst);
+    $segEst = microtime(true) - $tEst;
+    $filasEst = $estad['insertados'];
+    $estEst   = $filasEst > 0 ? 'ok' : 'pendiente';
+    $fecEst   = date('Y-m-d');
+    $stF8 = $d->prepare('UPDATE fuente SET filas = ?, estado = ?, fecha_ingesta = ?, tamano_bytes = ? WHERE clave = ?');
+    $stF8->bind_param('issis', $filasEst, $estEst, $fecEst, $tamEst, $claveEst);
+    $stF8->execute();
+    $stF8->close();
     $filasMin = $min['insertados'];
     $estMin   = $filasMin > 0 ? 'ok' : 'pendiente';
     $fecMin   = date('Y-m-d');
@@ -2564,6 +2748,11 @@ function paso_anclas(): void
         'minedu_cubiertos_osm' => $min['cubiertos'],
         'minedu_insertados' => $filasMin,
         'minedu_fuente' => $claveMin,
+        'minedu_estadisticas_locales' => $estad['locales'],
+        'minedu_estadisticas_insertados' => $filasEst,
+        'minedu_estadisticas_alumnos' => $estad['alumnos'],
+        'minedu_estadisticas_docentes' => $estad['docentes'],
+        'minedu_estadisticas_fuente' => $claveEst,
     ], JSON_UNESCAPED_UNICODE);
     log_import($d, 'anclas', $fich, null, $bbox, $ins, $dup, $det, true);
 
@@ -2574,7 +2763,9 @@ function paso_anclas(): void
         $osm['deporte'], $osm['turismo'], $filasOsm, $segOsm);
     printf("anclas minedu: %d locales · %d fuera de bbox · %d ya cubiertos por OSM -> %d insertados  (%.1f s)\n",
         $min['locales'], $min['fuera_bbox'], $min['cubiertos'], $filasMin, $segMin);
-    ok_ln('ancla: puntos de salud + anclas OSM (6 tipos) + locales MINEDU listos');
+    printf("minedu estadisticas: %d locales · %d insertados · %d alumnos · %d docentes  (%.1f s)\n",
+        $estad['locales'], $filasEst, $estad['alumnos'], $estad['docentes'], $segEst);
+    ok_ln('ancla: puntos de salud + anclas OSM (6 tipos) + locales MINEDU + estadisticas listos');
 }
 
 // ------------------------------------------------------------- F3 · capa analitica
@@ -2629,6 +2820,17 @@ function paso_indicadores(): void
         n_ancla_radio INT UNSIGNED NOT NULL DEFAULT 0 AFTER n_turismo') === false) {
         fallo('indicadores ALTER n_ancla_radio: ' . $d->error);
     }
+    // columnas de la 4c dimension (demanda cautiva MINEDU), idempotentes.
+    foreach ([
+        'n_educ_radio  INT UNSIGNED NOT NULL DEFAULT 0 AFTER accesibilidad',
+        'alumnos_radio INT UNSIGNED NOT NULL DEFAULT 0 AFTER n_educ_radio',
+        'docentes_radio INT UNSIGNED NOT NULL DEFAULT 0 AFTER alumnos_radio',
+        'demanda DOUBLE NULL AFTER docentes_radio',
+    ] as $colDem) {
+        if ($d->query('ALTER TABLE manzana_indicador ADD COLUMN IF NOT EXISTS ' . $colDem) === false) {
+            fallo('indicadores ALTER demanda: ' . $d->error);
+        }
+    }
 
     $t0 = microtime(true);
 
@@ -2643,7 +2845,8 @@ INSERT INTO manzana_indicador (
   pct_0_14, pct_15_29, pct_30_44, pct_45_64, pct_65_mas,
   viviendas, tam_hogar_prom,
   pct_agua_red, pct_desague_red, pct_electricidad, idx_calidad_vivienda,
-  n_salud, n_educacion, n_transporte, n_ancla_radio, accesibilidad
+  n_salud, n_educacion, n_transporte, n_ancla_radio, accesibilidad,
+  n_educ_radio, alumnos_radio, docentes_radio, demanda
 )
 SELECT
   m.id, m.idmanzana, m.ubigeo, m.estrato,
@@ -2670,7 +2873,7 @@ SELECT
       + 0.20 * COALESCE((c.c2_p10_1 + c.c2_p10_2) / NULLIF(c.c2_p10_1+c.c2_p10_2+c.c2_p10_3+c.c2_p10_4+c.c2_p10_5+c.c2_p10_6+c.c2_p10_7+c.c2_p10_8, 0), 0)
       + 0.15 * COALESCE(c.c2_p11_1 / NULLIF(c.c2_p11_1 + c.c2_p11_2, 0), 0)
     ), 2)),
-  0, 0, 0, 0, NULL
+  0, 0, 0, 0, NULL, 0, 0, 0, NULL
 FROM manzana m
 LEFT JOIN manzana_censo c ON c.manzana_id = m.id
 WHERE m.secuencia = 1
@@ -2704,10 +2907,10 @@ SQL;
         }
     }
     $d->query(
-        "INSERT INTO manzana_indicador (manzana_id, idmanzana, ubigeo, estrato, tiene_censo, area_km2, pob_total, pob_densidad_km2, ratio_h_m, pct_0_14, pct_15_29, pct_30_44, pct_45_64, pct_65_mas, viviendas, tam_hogar_prom, pct_agua_red, pct_desague_red, pct_electricidad, idx_calidad_vivienda, n_salud, n_educacion, n_transporte, n_servicios, n_ocio, n_deporte, n_turismo, n_ancla_radio, accesibilidad)
+        "INSERT INTO manzana_indicador (manzana_id, idmanzana, ubigeo, estrato, tiene_censo, area_km2, pob_total, pob_densidad_km2, ratio_h_m, pct_0_14, pct_15_29, pct_30_44, pct_45_64, pct_65_mas, viviendas, tam_hogar_prom, pct_agua_red, pct_desague_red, pct_electricidad, idx_calidad_vivienda, n_salud, n_educacion, n_transporte, n_servicios, n_ocio, n_deporte, n_turismo, n_ancla_radio, accesibilidad, n_educ_radio, alumnos_radio, docentes_radio, demanda)
          SELECT manzana_id, '' , '', 1, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                 SUM(IF(tipo='salud',1,0)), SUM(IF(tipo='educacion',1,0)), SUM(IF(tipo='transporte',1,0)), SUM(IF(tipo='servicios',1,0)),
-                SUM(IF(tipo='ocio',1,0)), SUM(IF(tipo='deporte',1,0)), SUM(IF(tipo='turismo',1,0)), 0, 0
+                SUM(IF(tipo='ocio',1,0)), SUM(IF(tipo='deporte',1,0)), SUM(IF(tipo='turismo',1,0)), 0, 0, 0, 0, 0, NULL
          FROM _ancla_tmp GROUP BY manzana_id
          ON DUPLICATE KEY UPDATE n_salud=VALUES(n_salud), n_educacion=VALUES(n_educacion), n_transporte=VALUES(n_transporte),
                                  n_servicios=VALUES(n_servicios), n_ocio=VALUES(n_ocio), n_deporte=VALUES(n_deporte), n_turismo=VALUES(n_turismo)"
@@ -2755,6 +2958,109 @@ SQL;
     // puede quedar a >500 m de una ancla que si esta dentro del poligono
     // (manzanas alargadas, o el MBRContains+LIMIT 1 de 2b asigna fuera del
     // radio). Sin este piso, n_ancla_radio quedaria por debajo de n_salud.
+
+    // 2b4) demanda cautiva (4c): locales educativos del padrón MINEDU completo
+    //      a <= RADIO_DEMANDA_M (300 m) del centroide. No se usan las anclas:
+    //      `ancla` solo guarda los 2.021 locales que OSM no cubría y nos
+    //      quitaría el 80 % de la matrícula. Mismo patrón indexado que 2b3:
+    //      MBRIntersects usa el índice espacial y ST_Distance_Sphere decide
+    //      en metros. Se suman alumnos/docentes por local (varios códigos de
+    //      institución pueden compartir edificio, ya agregados en minedu_local).
+    $d->query('DROP TEMPORARY TABLE IF EXISTS _demanda');
+    $d->query('CREATE TEMPORARY TABLE _demanda (
+        manzana_id INT UNSIGNED NOT NULL PRIMARY KEY,
+        n_locales  INT UNSIGNED NOT NULL,
+        alumnos    INT UNSIGNED NOT NULL,
+        docentes   INT UNSIGNED NOT NULL
+    ) ENGINE=InnoDB');
+    $bufDem = sprintf('%.6f', RADIO_DEMANDA_M / 111320);
+    $stContDem = $d->prepare(
+        'SELECT id FROM manzana WHERE secuencia = 1 AND MBRContains(geom, ST_GeomFromText(?)) LIMIT 1'
+    );
+    $rDem = $d->query('SELECT ST_X(geom) lng, ST_Y(geom) lat, alumnos, docentes FROM minedu_local WHERE geom IS NOT NULL');
+    $localesDem = 0;
+    $contenidosDem = [];   // manzana_id => [n, alumnos, docentes]
+    if ($rDem) {
+        while ($l = $rDem->fetch_row()) {
+            $localesDem++;
+            $pt = $d->real_escape_string(sprintf('POINT(%.7f %.7f)', (float)$l[0], (float)$l[1]));
+            $alu = max(0, (int)$l[2]);
+            $doc = max(0, (int)$l[3]);
+
+            // piso de contención: si el local cae dentro de una manzana cuyo
+            // centroide esta lejos (poligono alargado), se cuenta igual.
+            $stContDem->bind_param('s', $pt);
+            $stContDem->execute();
+            $mc = $stContDem->get_result()->fetch_row();
+            if ($mc) {
+                $mid = (int)$mc[0];
+                if (!isset($contenidosDem[$mid])) {
+                    $contenidosDem[$mid] = [0, 0, 0];
+                }
+                $contenidosDem[$mid][0]++;
+                $contenidosDem[$mid][1] += $alu;
+                $contenidosDem[$mid][2] += $doc;
+            }
+
+            $okDem = $d->query(
+                "INSERT INTO _demanda (manzana_id, n_locales, alumnos, docentes)
+                 SELECT m.id, 1, $alu, $doc FROM manzana m WHERE m.secuencia = 1
+                   AND MBRIntersects(m.geom, ST_Buffer(ST_GeomFromText('$pt'), $bufDem))
+                   AND ST_Distance_Sphere(ST_Centroid(m.geom), ST_GeomFromText('$pt')) <= " . RADIO_DEMANDA_M . "
+                 ON DUPLICATE KEY UPDATE n_locales = n_locales + 1,
+                     alumnos = alumnos + VALUES(alumnos), docentes = docentes + VALUES(docentes)"
+            );
+            if ($okDem === false) {
+                fallo('indicadores demanda radio: ' . $d->error);
+            }
+        }
+    }
+    $stContDem->close();
+
+    $d->query(
+        'UPDATE manzana_indicador i JOIN _demanda x ON x.manzana_id = i.manzana_id
+         SET i.n_educ_radio = x.n_locales, i.alumnos_radio = x.alumnos, i.docentes_radio = x.docentes'
+    );
+    if ($contenidosDem !== []) {
+        $d->query('CREATE TEMPORARY TABLE _dem_con (
+            manzana_id INT UNSIGNED NOT NULL PRIMARY KEY,
+            n_locales  INT UNSIGNED NOT NULL,
+            alumnos    INT UNSIGNED NOT NULL,
+            docentes   INT UNSIGNED NOT NULL
+        ) ENGINE=MEMORY');
+        $insDem = $d->prepare('INSERT INTO _dem_con (manzana_id, n_locales, alumnos, docentes) VALUES (?,?,?,?)');
+        foreach ($contenidosDem as $mid => $v) {
+            $insDem->bind_param('iiii', $mid, $v[0], $v[1], $v[2]);
+            $insDem->execute();
+        }
+        $insDem->close();
+        // El piso va DESPUES del radio: si el local esta contenido en la
+        // manzana pero su centroide quedo a >300 m, se cuenta igual sin
+        // duplicar (GREATEST, no suma).
+        $d->query(
+            'UPDATE manzana_indicador i JOIN _dem_con c ON c.manzana_id = i.manzana_id
+             SET i.n_educ_radio   = GREATEST(i.n_educ_radio,   c.n_locales),
+                 i.alumnos_radio  = GREATEST(i.alumnos_radio,  c.alumnos),
+                 i.docentes_radio = GREATEST(i.docentes_radio, c.docentes)'
+        );
+        $d->query('DROP TEMPORARY TABLE _dem_con');
+    }
+    // Totales leidos de la tabla YA con el piso de contencion aplicado. Si se
+    // leen de _demanda (pre-piso), la auditoria 4c no cuadra: el piso anade
+    // alumnos/docentes de locales contenidos cuyo centroide quedo a >300 m.
+    $d->query('DROP TEMPORARY TABLE _demanda');
+    $paresDem   = (int)$d->query('SELECT COALESCE(SUM(n_educ_radio),0) FROM manzana_indicador')->fetch_row()[0];
+    $sumaAluDem = (int)$d->query('SELECT COALESCE(SUM(alumnos_radio),0) FROM manzana_indicador')->fetch_row()[0];
+    $sumaDocDem = (int)$d->query('SELECT COALESCE(SUM(docentes_radio),0) FROM manzana_indicador')->fetch_row()[0];
+    // percentil de demanda: alumnos en radio (0 para las que no tienen local
+    // cerca). Igual que accesibilidad, da gradiente y permite ponderar.
+    $d->query(
+        "UPDATE manzana_indicador i JOIN (
+           SELECT manzana_id, PERCENT_RANK() OVER (ORDER BY alumnos_radio) * 100 AS p
+           FROM manzana_indicador
+         ) t ON t.manzana_id = i.manzana_id
+         SET i.demanda = ROUND(t.p, 2)"
+    );
     $d->query(
         'UPDATE manzana_indicador
          SET n_ancla_radio = GREATEST(n_ancla_radio, n_salud + n_educacion + n_transporte + n_servicios
@@ -2846,6 +3152,10 @@ SQL;
     $nAncla  = (int)$d->query("SELECT COUNT(*) FROM ancla WHERE tipo = 'salud' AND estado = 'ACTIVO'")->fetch_row()[0];
     $nRadio  = (int)$d->query('SELECT COALESCE(SUM(n_ancla_radio),0) FROM manzana_indicador')->fetch_row()[0];
     $sinRadio = (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE n_ancla_radio = 0')->fetch_row()[0];
+    $nEduRad  = (int)$d->query('SELECT COALESCE(SUM(n_educ_radio),0) FROM manzana_indicador')->fetch_row()[0];
+    $conDem   = (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE alumnos_radio > 0')->fetch_row()[0];
+    $maxAluDem = (int)$d->query('SELECT COALESCE(MAX(alumnos_radio),0) FROM manzana_indicador')->fetch_row()[0];
+    $aluTotDem = (int)$d->query('SELECT COALESCE(SUM(alumnos),0) FROM minedu_local')->fetch_row()[0];
     if ($n !== $nManz) {
         fallo("CUADRE FALLIDO: indicadores=$n manzanas(secuencia=1)=$nManz");
     }
@@ -2859,6 +3169,12 @@ SQL;
     }
     if ($nAncla > 0 && $nRadio === 0) {
         fallo("CUADRE FALLIDO: hay $nAncla anclas activas pero ninguna manzana dentro del radio");
+    }
+    if ($localesDem > 0 && ($nEduRad === 0 || $conDem === 0)) {
+        fallo("CUADRE FALLIDO: hay $localesDem locales MINEDU pero sin demanda en radio");
+    }
+    if ($maxAluDem > $aluTotDem) {
+        fallo("CUADRE FALLIDO: maximo de alumnos en radio ($maxAluDem) > total del padron ($aluTotDem)");
     }
 
     $seg = microtime(true) - $t0;
@@ -2881,6 +3197,13 @@ SQL;
         'anclas_procesadas_radio' => $anclasRadio,
         'anclas_en_radio'     => $nRadio,
         'manzanas_sin_ancla_radio' => $sinRadio,
+        'demanda_radio_m'       => RADIO_DEMANDA_M,
+        'metodo_demanda'        => 'locales MINEDU completos a <=300 m del centroide (percentil de alumnos_radio)',
+        'locales_educativos_procesados' => $localesDem,
+        'locales_educ_en_radio' => $nEduRad,
+        'alumnos_en_radio'      => $sumaAluDem,
+        'docentes_en_radio'     => $sumaDocDem,
+        'manzanas_con_demanda'  => $conDem,
         'manzanas_con_uso_suelo' => $uso['con_uso'] ?? 0,
         'uso_suelo_por_tipo'    => $uso['por_uso'] ?? new stdClass(),
         'metodo_uso_suelo'      => 'centroide en el poligono de zonificacion mas grande (OGIT)',
@@ -2890,10 +3213,12 @@ SQL;
     printf(
         "indicadores: %d filas (%d con censo, %d sin censo) · %d locales asignados (%d sin manzana) · "
         . "%d anclas salud + %d educacion + %d transporte + %d servicios + %d ocio + %d deporte + %d turismo asignadas · "
-        . "%d anclas en radio %d m (%d manzanas sin ancla) · %d con zona de uso de suelo  (%.1f s)\n",
+        . "%d anclas en radio %d m (%d manzanas sin ancla) · demanda: %d locales en radio %d m "
+        . "(%d alumnos, %d docentes, %d manzanas) · %d con zona de uso de suelo  (%.1f s)\n",
         $n, $nCon, $n - $nCon, $asignados, $totalPts - $asignados, $nSalud, $nEdu, $nTra, $nServ,
         $nOcio, $nDep, $nTur,
-        $nRadio, RADIO_ANCLA_M, $sinRadio, $uso['con_uso'] ?? 0, $seg
+        $nRadio, RADIO_ANCLA_M, $sinRadio,
+        $nEduRad, RADIO_DEMANDA_M, $sumaAluDem, $sumaDocDem, $conDem, $uso['con_uso'] ?? 0, $seg
     );
     ok_ln('manzana_indicador: feature store listo por manzana');
 }
@@ -3472,18 +3797,24 @@ function paso_uso(): void
  *
  *   php tools/importar.php scoring
  *
- *   ioc_base (0-100) = 0,40*Mercado + 0,30*NivelSocioeconomico + 0,30*Ecosistema
+ *   ioc_base (0-100) = 0,35*Mercado + 0,25*NivelSocioeconomico
+ *                    + 0,20*Ecosistema + 0,20*Accesibilidad
  *   - cada componente en rango PERCENTIL 0-100 (robusto a los extremos);
  *   - Mercado     = 0,7*P(densidad) + 0,3*P(poblacion)
  *   - NSE         = 0,6*P(calidad vivienda) + 0,4*estrato (lineal 1..5 -> 0..100)
  *   - Ecosistema  = P(locales_por_km2)
- *   - sin censo solo hay Ecosistema: se re-normaliza por las dimensiones
- *     disponibles y se marca confianza='baja' (no se inventa el resto).
+ *   - Accesibilidad = P(anclas activas a <=500 m), ver F3;
+ *   - sin censo se re-normaliza por las dimensiones disponibles y se marca
+ *     confianza='baja' (no se inventa el resto).
  *
- *   Por rubro (los 6 del selector): competencia = locales del mismo rubro en la
- *   manzana (contencion punto-a-punto, igual que F3), sat = percentil 0..1, y
- *   ioc_<r> = max(0, ioc_base - 30*sat): una manzana saturada de rivales baja
- *   hasta 30 puntos sin borrar la oportunidad.
+ *   Por rubro (los 6 del selector): competencia = locales ACTIVOS del mismo
+ *   rubro en la manzana (contencion punto-a-punto, igual que F3), sat =
+ *   percentil 0..1, y
+ *     ioc_<r> = clamp(0..100, ioc_base - 30*sat_<r> + 12*afin_<r>*dem/100)
+ *   donde dem es la 4c dimension (percentil de alumnos de colegios a <=300 m)
+ *   y afin_<r> es la afinidad del rubro con esa demanda cautiva. La
+ *   competencia baja hasta 30 puntos; la demanda suma hasta 12 (menos segun
+ *   el rubro), siempre explicable por separado en la ficha.
  */
 function paso_scoring(): void
 {
@@ -3505,7 +3836,7 @@ function paso_scoring(): void
     //    Accesibilidad (manzana_indicador.accesibilidad = percentil de
     //    n_ancla_radio, anclas a <=500 m del centroide) para todas las manzanas.
     $sql = <<<SQL
-INSERT INTO manzana_score (manzana_id, ubigeo, estrato, confianza, ioc_base, acc)
+INSERT INTO manzana_score (manzana_id, ubigeo, estrato, confianza, ioc_base, acc, dem)
 SELECT
   i.manzana_id, i.ubigeo, i.estrato,
   IF(i.tiene_censo = 1, 'alta', 'baja'),
@@ -3513,7 +3844,8 @@ SELECT
     (0.35*COALESCE(m.mercado,0) + 0.25*COALESCE(n.nse,0) + 0.20*COALESCE(e.eco,0) + 0.20*COALESCE(a.acc,0))
     / (IF(m.mercado IS NULL,0,0.35) + IF(n.nse IS NULL,0,0.25) + IF(e.eco IS NULL,0,0.20) + IF(a.acc IS NULL,0,0.20)),
   2),
-  ROUND(COALESCE(a.acc,0), 2)
+  ROUND(COALESCE(a.acc,0), 2),
+  ROUND(COALESCE(i.demanda,0), 2)
 FROM manzana_indicador i
 LEFT JOIN (
   SELECT manzana_id, 0.7*pctl_dens + 0.3*pctl_pob AS mercado
@@ -3555,7 +3887,8 @@ SQL;
     $r = $d->query(
         'SELECT e.lng, e.lat, g.rubro
          FROM empresa e LEFT JOIN giro g ON g.id = e.giro_id
-         WHERE e.geom IS NOT NULL AND e.lng IS NOT NULL AND e.lat IS NOT NULL'
+         WHERE e.activa = 1 AND e.geom IS NOT NULL
+           AND e.lng IS NOT NULL AND e.lat IS NOT NULL'
     );
     $comp = [];   // rubro => manzana_id => contador
     $totalPts = 0;
@@ -3607,9 +3940,14 @@ SQL;
         if ($ok === false) {
             fallo("scoring sat_{$rubro}: " . $d->error);
         }
+        // 4c ·bono de demanda segun afinidad del rubro: 12*afin*dem/100, con
+        // dem en percentil 0..100. Se acota el resultado a [0,100] porque el
+        // bono puede empujar por encima del tope del indice.
+        $porPunto = sprintf('%.4f', BONO_DEMANDA_MAX * (AFINIDAD_DEMANDA[$rubro] ?? 0.0) / 100);
         $ok = $d->query(
             "UPDATE manzana_score
-             SET {$colIoc} = GREATEST(0, ROUND(ioc_base - 30 * {$colSat}, 2))"
+             SET {$colIoc} = LEAST(100, GREATEST(0,
+                   ROUND(ioc_base - 30 * {$colSat} + {$porPunto} * COALESCE(dem, 0), 2)))"
         );
         if ($ok === false) {
             fallo("scoring ioc_{$rubro}: " . $d->error);
@@ -3635,6 +3973,10 @@ SQL;
             'conf_alta'  => $nCon,
             'conf_baja'  => $n - $nCon,
             'metodo'     => 'percentiles + pesos (ver diccionario / MAÑANA.md F4)',
+            'competencia_solo_activos' => true,
+            'bono_demanda_max' => BONO_DEMANDA_MAX,
+            'afinidades_demanda' => AFINIDAD_DEMANDA,
+            'formula_rubro'  => 'clamp(0..100, ioc_base - 30*sat_r + 12*afin_r*dem/100)',
         ], JSON_UNESCAPED_UNICODE), true);
 
     printf("scoring: %d filas (%d confianza alta, %d baja)  (%.1f s)\n", $n, $nCon, $n - $nCon, $seg);
@@ -3647,7 +3989,7 @@ SQL;
 const TABLAS_MODELO = [
     'alquiler_distrito', 'ancla', 'diccionario', 'distrito', 'empresa', 'fuente', 'geo_cache',
     'giro', 'giro_config', 'importacion_log', 'manzana', 'manzana_censo',
-    'manzana_indicador', 'manzana_score', 'precio',
+    'manzana_indicador', 'manzana_score', 'minedu_local', 'precio',
     'servicio', 'uso_suelo', 'uso_zona', 'via', 'zona', 'zona_estrato',
 ];
 
@@ -3829,6 +4171,8 @@ function catalogo_fuentes(mysqli $d): array
     $nAnclaMin    = $hayAncla ? (int)$d->query(
         "SELECT COUNT(*) FROM ancla a JOIN fuente f ON f.id = a.fuente_id WHERE f.clave = 'minedu-padron'"
     )->fetch_row()[0] : 0;
+    $hayMineduLocal = $d->query("SHOW TABLES LIKE 'minedu_local'")->num_rows > 0;
+    $nMineduLocal   = $hayMineduLocal ? (int)$d->query('SELECT COUNT(*) FROM minedu_local')->fetch_row()[0] : 0;
     $nAnclaBd     = $nAnclaSalud + $nAnclaOsm + $nAnclaMin;
     $stAncla      = $nAnclaSalud > 0 ? 'ok' : 'pendiente';
     $fecAncla     = $nAnclaSalud > 0 ? ($fecha($d, 'anclas') ?? date('Y-m-d')) : null;
@@ -3993,6 +4337,22 @@ function catalogo_fuentes(mysqli $d): array
                      . 'escale.minedu.gob.pe, agrupados por codlocal) que no estaban a más de '
                      . MINEDU_COBERTURA_M . ' m de una ancla de educacion ya mapeada por OSM. '
                      . 'filas = filas de la tabla ancla con fuente minedu-padron.',
+        ],
+        [
+            'clave' => 'minedu-escala',
+            'nombre' => 'Padrón IIEE ESCALE — estadísticas por local (alumnos y docentes)',
+            'organizacion' => 'MINEDU / ESCALE',
+            'licencia' => 'Uso libre citando MINEDU (Ley 27806)',
+            'referencia' => date('Y-m-d'),
+            'fichero' => 'anclas/.cache-minedu-padron.json',
+            'tamano' => is_file(ANCLAS_DIR . '/.cache-minedu-padron.json')
+                ? (int)filesize(ANCLAS_DIR . '/.cache-minedu-padron.json') : null,
+            'filas' => $nMineduLocal > 0 ? $nMineduLocal : null,
+            'estado' => $nMineduLocal > 0 ? 'ok' : 'pendiente',
+            'fecha' => $nMineduLocal > 0 ? ($fecha($d, 'anclas') ?? date('Y-m-d')) : null,
+            'notas' => 'Padrón completo de locales ACTIVOS con coordenadas (una fila por codlocal). '
+                      . 'Aporta estadistica/talumno, tdocente, tseccion e imputado para medir la '
+                      . 'poblacion cautiva alrededor de cada manzana. filas = filas de minedu_local.',
         ],
         [
             'clave' => 'alquiler-urbania',
@@ -4172,6 +4532,21 @@ function catalogo_diccionario(): array
         'ancla.estado' => ['Estado en la fuente (ACTIVO/BAJA...)', null, 'sistema', 'renipress-susalud', 1],
         'ancla.fuente_id' => ['Dataset origen (FK a fuente)', null, 'sistema', null, 1],
         'ancla.geom' => ['Punto georreferenciado (WGS84)', null, 'geografia', null, 0],
+
+        // -------------------------------------------------------- minedu_local
+        'minedu_local.codlocal' => ['Codigo de local del padron ESCALE (unico por edificio)', null, 'sistema', 'minedu-escala', 1],
+        'minedu_local.ubigeo' => ['Distrito declarado por el padron', null, 'geografia', 'minedu-escala', 1],
+        'minedu_local.nombre' => ['Nombre del local educativo', null, 'negocio', 'minedu-escala', 1],
+        'minedu_local.direccion' => ['Direccion declarada por ESCALE', null, 'geografia', 'minedu-escala', 1],
+        'minedu_local.area' => ['Area del local (Urbana/Rural)', null, 'geografia', 'minedu-escala', 1],
+        'minedu_local.niveles' => ['Niveles modalidad del local (Inicial/Primaria/Secundaria)', null, 'negocio', 'minedu-escala', 1],
+        'minedu_local.instituciones' => ['Instituciones que comparten el local', 'instituciones', 'negocio', 'minedu-escala', 1],
+        'minedu_local.alumnos' => ['Matricula total del local (estadistica/talumno, sumada por codlocal)', 'alumnos', 'demografia', 'minedu-escala', 1],
+        'minedu_local.docentes' => ['Docentes del local (estadistica/tdocente)', 'docentes', 'demografia', 'minedu-escala', 1],
+        'minedu_local.secciones' => ['Secciones del local (estadistica/tseccion)', 'secciones', 'demografia', 'minedu-escala', 1],
+        'minedu_local.imputado' => ['Codigo ESCALE de imputacion del dato estadistico (2 cuando hay matricula; 0/NULL sin estadistica)', null, 'sistema', 'minedu-escala', 0],
+        'minedu_local.fuente_id' => ['Dataset origen (FK a fuente)', null, 'sistema', null, 1],
+        'minedu_local.geom' => ['Punto del local (nlatIE/nlongIE, WGS84)', null, 'geografia', null, 0],
 
         // ---------------------------------------------------- alquiler_distrito
         'alquiler_distrito.ubigeo' => ['Codigo del distrito (6 digitos)', null, 'geografia', 'alquiler-urbania', 1],
@@ -4444,6 +4819,10 @@ function catalogo_diccionario(): array
         'manzana_indicador.n_turismo' => ['Anclas de turismo (hoteles, hostales, atracciones y miradores de OpenStreetMap) contenidas en la manzana', 'puntos', 'negocio', 'osm-anclas', 1],
         'manzana_indicador.n_ancla_radio' => ['Anclas ACTIVAS (salud, educacion, transporte, servicios, ocio, deporte y turismo) a <=500 m del centroide (como minimo las contenidas en la manzana)', 'puntos', 'negocio', 'osm-anclas', 1],
         'manzana_indicador.accesibilidad' => ['Accesibilidad 0..100 por percentil de las anclas en radio de 500 m (n_ancla_radio)', '0..100', 'negocio', 'osm-anclas', 1],
+        'manzana_indicador.n_educ_radio' => ['Locales educativos MINEDU activos a <=300 m del centroide (como minimo los contenidos)', 'locales', 'demografia', 'minedu-escala', 1],
+        'manzana_indicador.alumnos_radio' => ['Matricula de los locales educativos a <=300 m (poblacion cautiva en horario escolar)', 'alumnos', 'demografia', 'minedu-escala', 1],
+        'manzana_indicador.docentes_radio' => ['Docentes de los locales educativos a <=300 m', 'docentes', 'demografia', 'minedu-escala', 1],
+        'manzana_indicador.demanda' => ['Demanda cautiva 0..100 por percentil de alumnos_radio (300 m)', '0..100', 'demografia', 'minedu-escala', 1],
         'manzana_indicador.uso' => ['Uso de suelo general del poligono de zonificacion que contiene el centroide (NULL = sin zona)', null, 'geografia', 'ogit-zonificacion-2026', 1],
         'manzana_indicador.uso_zona' => ['Clase de zonificacion oficial aplicada (sclas_zoni, p.ej. COMERCIO VECINAL)', null, 'geografia', 'ogit-zonificacion-2026', 1],
         'manzana_indicador.uso_comercio' => ['0 = incompatible · 1 = permitido condicionado · 2 = permitido pleno (NULL = sin zona)', null, 'geografia', 'ogit-zonificacion-2026', 1],
@@ -4456,24 +4835,25 @@ function catalogo_diccionario(): array
         'manzana_score.confianza' => ['alta = censo completo (3 dimensiones); baja = manzana sin censo, solo Ecosistema', null, 'sistema', null, 1],
         'manzana_score.ioc_base' => ['Indice de Oportunidad Comercial 0..100 (sin competencia): 35% Mercado + 25% NSE + 20% Ecosistema + 20% Accesibilidad; percentiles re-normalizados por dimensiones disponibles', '0..100', 'negocio', null, 1],
         'manzana_score.acc' => ['Componente accesibilidad 0..100 (percentil de las anclas en radio de 500 m)', '0..100', 'negocio', null, 1],
-        'manzana_score.comp_cuidado' => ['Locales de Cuidado personal dentro de la manzana', 'locales', 'negocio', null, 1],
-        'manzana_score.comp_gastronomia' => ['Locales de Gastronomia dentro de la manzana', 'locales', 'negocio', null, 1],
-        'manzana_score.comp_alimentos' => ['Locales de Alimentos dentro de la manzana', 'locales', 'negocio', null, 1],
-        'manzana_score.comp_salud' => ['Locales de Salud dentro de la manzana', 'locales', 'negocio', null, 1],
-        'manzana_score.comp_financiero' => ['Locales de Financiero dentro de la manzana', 'locales', 'negocio', null, 1],
-        'manzana_score.comp_automotriz' => ['Locales de Automotriz dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.dem' => ['Componente demanda cautiva 0..100 (percentil de alumnos de colegios a <=300 m); se usa en el ajuste por rubro', '0..100', 'demografia', null, 1],
+        'manzana_score.comp_cuidado' => ['Locales activos de Cuidado personal dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.comp_gastronomia' => ['Locales activos de Gastronomia dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.comp_alimentos' => ['Locales activos de Alimentos dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.comp_salud' => ['Locales activos de Salud dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.comp_financiero' => ['Locales activos de Financiero dentro de la manzana', 'locales', 'negocio', null, 1],
+        'manzana_score.comp_automotriz' => ['Locales activos de Automotriz dentro de la manzana', 'locales', 'negocio', null, 1],
         'manzana_score.sat_cuidado' => ['Percentil 0..1 de competidores de Cuidado personal (saturacion)', null, 'negocio', null, 1],
         'manzana_score.sat_gastronomia' => ['Percentil 0..1 de competidores de Gastronomia (saturacion)', null, 'negocio', null, 1],
         'manzana_score.sat_alimentos' => ['Percentil 0..1 de competidores de Alimentos (saturacion)', null, 'negocio', null, 1],
         'manzana_score.sat_salud' => ['Percentil 0..1 de competidores de Salud (saturacion)', null, 'negocio', null, 1],
         'manzana_score.sat_financiero' => ['Percentil 0..1 de competidores de Financiero (saturacion)', null, 'negocio', null, 1],
         'manzana_score.sat_automotriz' => ['Percentil 0..1 de competidores de Automotriz (saturacion)', null, 'negocio', null, 1],
-        'manzana_score.ioc_cuidado' => ['ioc_base recortado por competencia: max(0, base - 30*sat_cuidado)', '0..100', 'negocio', null, 1],
-        'manzana_score.ioc_gastronomia' => ['ioc_base recortado por competencia: max(0, base - 30*sat_gastronomia)', '0..100', 'negocio', null, 1],
-        'manzana_score.ioc_alimentos' => ['ioc_base recortado por competencia: max(0, base - 30*sat_alimentos)', '0..100', 'negocio', null, 1],
-        'manzana_score.ioc_salud' => ['ioc_base recortado por competencia: max(0, base - 30*sat_salud)', '0..100', 'negocio', null, 1],
-        'manzana_score.ioc_financiero' => ['ioc_base recortado por competencia: max(0, base - 30*sat_financiero)', '0..100', 'negocio', null, 1],
-        'manzana_score.ioc_automotriz' => ['ioc_base recortado por competencia: max(0, base - 30*sat_automotriz)', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_cuidado' => ['clamp(0..100, ioc_base - 30*sat_cuidado + 7.2*dem/100); afinidad de demanda 0,60', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_gastronomia' => ['clamp(0..100, ioc_base - 30*sat_gastronomia + 12*dem/100); afinidad de demanda 1,00', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_alimentos' => ['clamp(0..100, ioc_base - 30*sat_alimentos + 6*dem/100); afinidad de demanda 0,50', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_salud' => ['clamp(0..100, ioc_base - 30*sat_salud + 4.2*dem/100); afinidad de demanda 0,35', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_financiero' => ['clamp(0..100, ioc_base - 30*sat_financiero + 2.4*dem/100); afinidad de demanda 0,20', '0..100', 'negocio', null, 1],
+        'manzana_score.ioc_automotriz' => ['clamp(0..100, ioc_base - 30*sat_automotriz + 0.6*dem/100); afinidad de demanda 0,05', '0..100', 'negocio', null, 1],
         'manzana_score.actualizado' => ['Momento en que se recalculo el score', 'fecha', 'sistema', null, 0],
     ];
 }
@@ -5002,6 +5382,53 @@ function paso_auditoria(): void
             $fuMin === null ? 'no catalogada'
                 : "$nMinAn locales · " . $fuMin['estado'] . ' · filas=' . $fuMin['filas']);
 
+        // 4b · padrón completo con estadísticas (población cautiva).
+        $hayML   = $d->query("SHOW TABLES LIKE 'minedu_local'")->num_rows > 0;
+        $nML     = $hayML ? (int)$d->query('SELECT COUNT(*) FROM minedu_local')->fetch_row()[0] : 0;
+        $nMLGeo  = $hayML ? (int)$d->query('SELECT COUNT(*) FROM minedu_local WHERE geom IS NULL')->fetch_row()[0] : 0;
+        $sumAlu  = $hayML ? (int)$d->query('SELECT COALESCE(SUM(alumnos),0) FROM minedu_local')->fetch_row()[0] : 0;
+        $sumDoc  = $hayML ? (int)$d->query('SELECT COALESCE(SUM(docentes),0) FROM minedu_local')->fetch_row()[0] : 0;
+        $conAlu  = $hayML ? (int)$d->query('SELECT COUNT(*) FROM minedu_local WHERE alumnos > 0')->fetch_row()[0] : 0;
+        $fuEst   = $d->query("SELECT estado, filas, fecha_ingesta FROM fuente WHERE clave = 'minedu-escala'")->fetch_assoc();
+        $check('4b: minedu-escala: padron completo con matricula',
+            $nML > 0 && $nML > $nMinAn && $nMLGeo === 0 && $sumAlu > 0 && $sumDoc > 0
+                && $conAlu > 0 && $fuEst !== null && $fuEst['estado'] === 'ok'
+                && (int)$fuEst['filas'] === $nML && $fuEst['fecha_ingesta'] !== null,
+            $fuEst === null ? 'no catalogada'
+                : "$nML locales · $conAlu con matricula · $sumAlu alumnos · $sumDoc docentes · "
+                  . $fuEst['estado'] . ' · filas=' . $fuEst['filas']);
+
+        // 4c · demanda cautiva (MINEDU a <=300 m) ya integrada en F3/F4.
+        $colDem = (int)$d->query(
+            "SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'manzana_indicador'
+               AND COLUMN_NAME IN ('n_educ_radio','alumnos_radio','docentes_radio','demanda')"
+        )->fetch_row()[0];
+        $sinDem  = (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE demanda IS NULL')->fetch_row()[0];
+        $rangoDem = (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE demanda < 0 OR demanda > 100')->fetch_row()[0];
+        $conDem  = (int)$d->query('SELECT COUNT(*) FROM manzana_indicador WHERE alumnos_radio > 0')->fetch_row()[0];
+        $maxDem  = (int)$d->query('SELECT COALESCE(MAX(alumnos_radio),0) FROM manzana_indicador')->fetch_row()[0];
+        $distDem = (int)$d->query('SELECT COUNT(DISTINCT demanda) FROM manzana_indicador')->fetch_row()[0];
+        $demLog  = null;
+        $rl = $d->query("SELECT detalle FROM importacion_log WHERE paso = 'indicadores' AND ok = 1 ORDER BY id DESC LIMIT 1");
+        if ($rl && ($fl = $rl->fetch_row())) {
+            $tmp = json_decode((string)$fl[0], true);
+            $demLog = is_array($tmp) ? $tmp : null;
+        }
+        $cuadreDem = $demLog !== null
+            && (int)($demLog['alumnos_en_radio'] ?? -1) === (int)$d->query('SELECT COALESCE(SUM(alumnos_radio),0) FROM manzana_indicador')->fetch_row()[0]
+            && (int)($demLog['locales_educ_en_radio'] ?? -1) === (int)$d->query('SELECT COALESCE(SUM(n_educ_radio),0) FROM manzana_indicador')->fetch_row()[0];
+        $desfaseDem = (int)$d->query(
+            'SELECT COUNT(*) FROM manzana_indicador i JOIN manzana_score s ON s.manzana_id = i.manzana_id
+             WHERE ABS(COALESCE(s.dem,-1) - COALESCE(i.demanda,-1)) > 0.01'
+        )->fetch_row()[0];
+        $check('4c: demanda cautiva integrada en manzana_indicador',
+            $colDem === 4 && $sinDem === 0 && $rangoDem === 0 && $conDem > 0
+                && $distDem >= 50 && $maxDem <= $sumAlu && $cuadreDem && $desfaseDem === 0,
+            "$colDem/4 columnas · $sinDem sin demanda · $rangoDem fuera de rango · "
+                . "$conDem manzanas con alumnos · $distDem valores · max=$maxDem<=$sumAlu · "
+                . 'cuadre=' . ($cuadreDem ? 'ok' : 'fallo') . " · desfase score=$desfaseDem");
+
         $sinAcc = (int)$d->query(
             'SELECT COUNT(*) FROM manzana_indicador WHERE accesibilidad IS NULL'
         )->fetch_row()[0];
@@ -5115,24 +5542,33 @@ function paso_auditoria(): void
             $malRango === 0 && $sinIoc <= 5, "$malRango fuera de rango · $sinIoc sin ioc_base");
 
         $malR = 0;
-        $mayorIgual = 0;   // veces que ioc_<r> supero a ioc_base
+        $malFormula = 0;   // filas que no reproducen la formula con bono de demanda
         foreach (array_keys(RUBROS) as $rubro) {
             $sat = (int)$d->query("SELECT COUNT(*) FROM manzana_score WHERE sat_{$rubro} < 0 OR sat_{$rubro} > 1")->fetch_row()[0];
             $malR += $sat;
-            $mayorIgual += (int)$d->query(
-                "SELECT COUNT(*) FROM manzana_score WHERE ioc_{$rubro} IS NOT NULL
-                   AND (ioc_{$rubro} < 0 OR ioc_{$rubro} > 100 OR ioc_{$rubro} > ioc_base)"
-            )->fetch_row()[0];
+            $porPunto = sprintf('%.4f', BONO_DEMANDA_MAX * (AFINIDAD_DEMANDA[$rubro] ?? 0.0) / 100);
+            $q = $d->query(
+                "SELECT COUNT(*) FROM manzana_score
+                 WHERE ioc_{$rubro} IS NULL OR ioc_{$rubro} < 0 OR ioc_{$rubro} > 100
+                    OR ABS(ioc_{$rubro} - LEAST(100, GREATEST(0,
+                          ROUND(ioc_base - 30 * sat_{$rubro}
+                                + {$porPunto} * COALESCE(dem, 0), 2)))) > 0.01"
+            );
+            if ($q === false) {
+                fallo("auditoria formula ioc_{$rubro}: " . $d->error);
+            }
+            $malFormula += (int)$q->fetch_row()[0];
         }
         $check('F4: sat en 0..1 (todos los rubros)', $malR === 0, "$malR fuera de rango");
-        $check('F4: ioc por rubro en 0..100 y nunca mayor que ioc_base', $mayorIgual === 0, "$mayorIgual violaciones");
+        $check('F4: ioc por rubro = base - 30*sat + bono de demanda (0..100)',
+            $malFormula === 0, "$malFormula violaciones");
 
         $compOk = 0;
         $compTotal = 0;
         foreach (array_keys(RUBROS) as $rubro) {
             $localesRubro = (int)$d->query(
                 "SELECT COUNT(*) FROM empresa e JOIN giro g ON g.id = e.giro_id
-                 WHERE g.rubro = '{$rubro}' AND e.geom IS NOT NULL"
+                 WHERE e.activa = 1 AND g.rubro = '{$rubro}' AND e.geom IS NOT NULL"
             )->fetch_row()[0];
             $asignadosRubro = (int)$d->query(
                 "SELECT COALESCE(SUM(comp_{$rubro}),0) FROM manzana_score"

@@ -128,6 +128,14 @@ check("manzanas: 4a dimension en propiedades (accesibilidad + anclas)",
     && typeof f.properties.n_ancla_radio === "number"
     && f.properties.n_ancla_radio >= f.properties.n_salud),
   fmz.filter((f) => typeof f.properties.accesibilidad !== "number").length + " sin accesibilidad");
+check("manzanas: 4c dimension en propiedades (demanda + alumnos en radio)",
+  fmz.length > 0 && fmz.every((f) => typeof f.properties.demanda === "number"
+    && f.properties.demanda >= 0 && f.properties.demanda <= 100
+    && typeof f.properties.alumnos_radio === "number" && f.properties.alumnos_radio >= 0
+    && typeof f.properties.docentes_radio === "number" && f.properties.docentes_radio >= 0
+    && typeof f.properties.n_educ_radio === "number" && f.properties.n_educ_radio >= 0
+    && typeof f.properties.dem === "number"),
+  fmz.filter((f) => typeof f.properties.demanda !== "number").length + " sin demanda");
 check("manzanas: respuesta rapida y ligera", mz.ms < 3000 && mz.bytes < 5_000_000, `${mz.ms}ms ${(mz.bytes / 1e6).toFixed(2)}MB`);
 
 const mzReal = await get("manzanas_geojson&ubigeo=150131&real=1");
@@ -265,6 +273,59 @@ check("ayuda publica la tabla radios_m",
   Object.entries(RADIOS_ESPERADOS).every(([r, v]) => ayuda.json?.radios_m?.[r] === v)
   && ayuda.json?.radios_m?.defecto === 400,
   JSON.stringify(ayuda.json?.radios_m));
+
+// ---------------------------------------------------------------- ficha del lugar (H2)
+const idFicha = encodeURIComponent(mzEjemplo.idmanzana || "");
+const fi = await get(`ficha&idmanzana=${idFicha}&rubro=gastronomia`);
+const fObj = fi.json?.ficha || {};
+const fRub = fObj.ioc?.por_rubro || {};
+const RUBROS_FICHA_ESPERADOS = ["cuidado", "gastronomia", "alimentos", "salud", "financiero", "automotriz"];
+check("ficha: payload completo (manzana + ioc + entorno + procedencia)",
+  fi.status === 200 && fi.json?.ok === true && fi.json?.idmanzana === mzEjemplo.idmanzana
+  && fi.json?.rubro === "gastronomia" && typeof fObj.distrito === "string"
+  && typeof fObj.estrato === "number" && fObj.centro?.lat < 0
+  && Object.keys(fRub).length === 6 && (fi.json?.procedencia || []).length >= 5
+  && (fi.json?.metodo || []).length >= 5,
+  `mz=${fi.json?.idmanzana} proc=${(fi.json?.procedencia || []).length} metodo=${(fi.json?.metodo || []).length} ms=${fi.ms}`);
+check("ficha: los 6 rubros llevan afinidad, descuento, bono e ioc",
+  RUBROS_FICHA_ESPERADOS.every((r) => fRub[r] && typeof fRub[r].afinidad === "number"
+    && typeof fRub[r].competidores === "number" && typeof fRub[r].descuento === "number"
+    && typeof fRub[r].bono === "number" && typeof fRub[r].ioc === "number"
+    && fRub[r].descuento <= 0 && fRub[r].bono >= 0),
+  RUBROS_FICHA_ESPERADOS.map((r) => `${r}=${fRub[r]?.ioc}`).join(" "));
+check("ficha: el desglose reproduce los ioc_<rubro> de la BD (±0,02)",
+  RUBROS_FICHA_ESPERADOS.every((r) => typeof mzEjemplo[`ioc_${r}`] === "number"
+    && Math.abs(fRub[r]?.ioc - mzEjemplo[`ioc_${r}`]) <= 0.02)
+  && Math.abs(fObj.ioc?.base - mzEjemplo.ioc_base) <= 0.02
+  && Math.abs(fObj.ioc?.dem - mzEjemplo.dem) <= 0.02,
+  RUBROS_FICHA_ESPERADOS.map((r) => `${r}:${fRub[r]?.ioc}/${mzEjemplo[`ioc_${r}`]}`).join(" "));
+check("ficha: entorno del rubro y comparadores distrito/Lima",
+  fi.json?.entorno?.radio_m === 600 && fi.json?.entorno?.modo === "manzana"
+  && fi.json?.comparacion?.distrito?.manzanas > 0
+  && fi.json?.comparacion?.lima?.manzanas === 92652
+  && typeof fi.json?.comparacion?.distrito?.ioc_r === "number"
+  && fi.json?.comparacion?.lima?.acc > 0,
+  `radio=${fi.json?.entorno?.radio_m} dist=${fi.json?.comparacion?.distrito?.manzanas} lima=${fi.json?.comparacion?.lima?.manzanas}`);
+const fiBase = await get(`ficha&idmanzana=${idFicha}`);
+check("ficha: sin rubro usa el entorno de 400 m y no expone ioc_r",
+  fiBase.status === 200 && fiBase.json?.rubro === null
+  && fiBase.json?.entorno?.radio_m === 400
+  && fiBase.json?.comparacion?.lima?.ioc_r === undefined,
+  `rubro=${fiBase.json?.rubro} radio=${fiBase.json?.entorno?.radio_m}`);
+// pip e ioc_base son campos derivados: el diccionario no les asigna fuente externa.
+check("ficha: procedencia nombra demanda, zonificacion e indice",
+  ["manzana_indicador.alumnos_radio", "manzana_indicador.uso_zona", "manzana_score.ioc_base"]
+    .every((k) => (fi.json?.procedencia || []).some((p) => p.clave === k))
+  && (fi.json?.procedencia || []).some((p) => p.clave === "manzana_indicador.alumnos_radio"
+       && p.fuente === "minedu-escala")
+  && (fi.json?.procedencia || []).some((p) => p.clave === "manzana_indicador.uso_zona"
+       && p.fuente === "ogit-zonificacion-2026"),
+  (fi.json?.procedencia || []).map((p) => p.clave + "=" + (p.fuente || "derivado")).join(" "));
+check("ficha: parametros invalidos -> 400/404",
+  (await get("ficha")).status === 400
+  && (await get(`ficha&idmanzana=${idFicha}&rubro=zzz`)).status === 400
+  && (await get("ficha&idmanzana=ZZZZZZ")).status === 404);
+check("ficha responde rapido", fi.ms < 3000, `${fi.ms}ms`);
 
 // ---------------------------------------------------------------- resumen / saturacion
 const res = await get("resumen&ubigeo=150131");
@@ -405,15 +466,23 @@ check("fuentes: minedu-padron ingerida (locales no mapeados por OSM)",
   !!mineduPadron && mineduPadron.estado === "ok" && mineduPadron.filas > 0
     && typeof mineduPadron.fecha_ingesta === "string",
   mineduPadron ? `${mineduPadron.estado} · filas=${mineduPadron.filas} · ${mineduPadron.fecha_ingesta}` : "no catalogada");
+const mineduEsc = fs.find((f) => f.clave === "minedu-escala");
+check("fuentes: minedu-escala ingerida (padron completo con matricula)",
+  !!mineduEsc && mineduEsc.estado === "ok" && mineduEsc.filas > (mineduPadron?.filas ?? 0)
+    && typeof mineduEsc.fecha_ingesta === "string",
+  mineduEsc ? `${mineduEsc.estado} · filas=${mineduEsc.filas} · ${mineduEsc.fecha_ingesta}` : "no catalogada");
+check("salud: conteo de minedu_local cuadra con la fuente",
+  c.minedu_local === mineduEsc?.filas && c.minedu_local > 0,
+  `salud=${c.minedu_local} · fuente=${mineduEsc?.filas}`);
 
 const dic = fuentes.json?.diccionario || {};
 const flat = Object.values(dic).flat();
 const TABLAS_MODELO = ["alquiler_distrito","ancla","diccionario","distrito","empresa","fuente","geo_cache",
   "giro","giro_config","importacion_log","manzana","manzana_censo","manzana_indicador","manzana_score",
-  "precio","servicio","uso_suelo","uso_zona","via","zona","zona_estrato"];
-check("diccionario: cubre 273 columnas de 21 tablas",
-  fuentes.json?.total_columnas === 273 && flat.length === 273
-    && Object.keys(dic).length === 21
+  "minedu_local","precio","servicio","uso_suelo","uso_zona","via","zona","zona_estrato"];
+check("diccionario: cubre 291 columnas de 22 tablas",
+  fuentes.json?.total_columnas === 291 && flat.length === 291
+    && Object.keys(dic).length === 22
     && Object.keys(dic).every((t) => TABLAS_MODELO.includes(t)),
   `${flat.length} columnas en ${Object.keys(dic).length} tablas`);
 check("diccionario: ninguna descripcion ni tipo vacio",
@@ -428,6 +497,13 @@ check("diccionario: ancla documentada (10 columnas) con su fuente",
     && ["tipo","subtipo","codigo","nombre","ubigeo","categoria","estado"]
       .every((col) => anclaRenipress.includes(col)),
   `${anclaCols.length} columnas · ${anclaRenipress.length} ligadas a renipress-susalud`);
+const mineduCols = dic.minedu_local || [];
+check("diccionario: minedu_local documentada (13 columnas, 4 de demanda)",
+  mineduCols.length === 13
+    && ["alumnos","docentes","secciones","instituciones"]
+         .every((col) => !!mineduCols.find((x) => x.columna === col && x.fuente === "minedu-escala"))
+    && !!mineduCols.find((x) => x.columna === "geom"),
+  `${mineduCols.length} columnas`);
 const estratoCol = (dic.manzana || []).find((c) => c.columna === "estrato");
 check("diccionario: manzana.estrato documentado con su fuente",
   !!estratoCol && estratoCol.categoria === "socioecon" && estratoCol.fuente === "estratos-inei-2020"
@@ -436,22 +512,50 @@ check("diccionario: manzana.estrato documentado con su fuente",
 const indCols = dic.manzana_indicador || [];
 const idxCal = indCols.find((c) => c.columna === "idx_calidad_vivienda");
 const accCol = indCols.find((c) => c.columna === "accesibilidad");
-check("diccionario: manzana_indicador documentada (37 columnas, 3 de uso)",
-  indCols.length === 37 && !!idxCal && idxCal.categoria === "socioecon"
+check("diccionario: manzana_indicador documentada (41 columnas, 3 de uso, 4 de demanda)",
+  indCols.length === 41 && !!idxCal && idxCal.categoria === "socioecon"
     && !!accCol && /anclas/i.test(accCol.descripcion)
     && !!indCols.find((c) => c.columna === "n_ancla_radio")
     && !!indCols.find((c) => c.columna === "n_ocio")
     && !!indCols.find((c) => c.columna === "n_deporte")
     && !!indCols.find((c) => c.columna === "n_turismo")
+    && ["n_educ_radio","alumnos_radio","docentes_radio","demanda"]
+         .every((c) => !!indCols.find((x) => x.columna === c && x.fuente === "minedu-escala"))
     && ["uso","uso_zona","uso_comercio"].every((c) => !!indCols.find((x) => x.columna === c)
       && indCols.find((x) => x.columna === c).fuente === "ogit-zonificacion-2026"),
   `${indCols.length} columnas en manzana_indicador`);
 const scCols = dic.manzana_score || [];
 const iocBase = scCols.find((c) => c.columna === "ioc_base");
-check("diccionario: manzana_score documentada (25 columnas)",
-  scCols.length === 25 && !!iocBase && iocBase.categoria === "negocio"
+check("diccionario: manzana_score documentada (26 columnas)",
+  scCols.length === 26 && !!iocBase && iocBase.categoria === "negocio"
+    && !!scCols.find((c) => c.columna === "dem" && c.categoria === "demografia")
     && /35% Mercado/.test(iocBase.descripcion) && /20% Accesibilidad/.test(iocBase.descripcion),
   `${scCols.length} columnas en manzana_score`);
+
+// ------------------------------------------- padron MINEDU con matricula (4b)
+const minedu = await get("minedu");
+check("minedu responde 200 con el resumen del padron",
+  minedu.status === 200 && minedu.json?.ok === true
+    && minedu.json.resumen?.locales === mineduEsc?.filas
+    && minedu.json.resumen?.alumnos > 0
+    && minedu.json.resumen?.docentes > 0
+    && minedu.json.resumen?.con_matricula > 0,
+  `${minedu.status} · ${JSON.stringify(minedu.json?.resumen || {})}`);
+check("minedu: top_locales y por_distrito coherentes",
+  Array.isArray(minedu.json?.top_locales) && minedu.json.top_locales.length === 10
+    && minedu.json.top_locales.every((x) => Number.isInteger(x.alumnos) && x.alumnos >= 0
+      && enLima([x.lng, x.lat]))
+    && Array.isArray(minedu.json?.por_distrito) && minedu.json.por_distrito.length >= 40
+    && minedu.json.por_distrito.reduce((a, b) => a + b.locales, 0) === minedu.json.resumen?.locales,
+  `top=${minedu.json?.top_locales?.length} · distritos=${minedu.json?.por_distrito?.length}`);
+const mineduUbi = await get("minedu&ubigeo=150101");
+check("minedu&ubigeo filtra por distrito",
+  mineduUbi.status === 200 && mineduUbi.json?.ambito === "150101"
+    && mineduUbi.json.por_distrito?.length === 1
+    && mineduUbi.json.por_distrito[0].ubigeo === "150101"
+    && mineduUbi.json.resumen?.locales > 0
+    && mineduUbi.json.resumen.locales < minedu.json.resumen?.locales,
+  `150101=${mineduUbi.json?.resumen?.locales} locales`);
 
 // ------------------------------------------------------- red vial detallada (A)
 try {
@@ -569,6 +673,41 @@ try {
   check("F3: locales asignados = 16.508 e indice en rango", false, msg);
 }
 
+// ------------------------------------------- demanda cautiva (4c)
+check("indicadores: demanda cautiva en el resumen y por estrato",
+  ind.json?.resumen?.alumnos_radio > 0
+    && ind.json.resumen.locales_educ_radio > 0
+    && typeof ind.json.resumen.demanda_media === "number"
+    && ind.json.resumen.demanda_media > 0
+    && ind.json.resumen.demanda_media <= 100
+    && Array.isArray(ind.json.por_estrato)
+    && ind.json.por_estrato.length === 5
+    && ind.json.por_estrato.every((e) => typeof e.demanda_media === "number"),
+  `alumnos_radio=${ind.json?.resumen?.alumnos_radio} · demanda_media=${ind.json?.resumen?.demanda_media}`);
+try {
+  const { execFileSync } = await import("node:child_process");
+  const SQL4C = [
+    "SELECT COUNT(*),",
+    "       SUM(CASE WHEN demanda IS NULL OR demanda < 0 OR demanda > 100 THEN 1 ELSE 0 END),",
+    "       SUM(alumnos_radio > 0), COUNT(DISTINCT demanda),",
+    "       (SELECT COALESCE(SUM(alumnos),0) FROM minedu_local),",
+    "       (SELECT COALESCE(MAX(alumnos_radio),0) FROM manzana_indicador),",
+    "       (SELECT COUNT(*) FROM manzana_indicador i LEFT JOIN manzana_score s ON s.manzana_id=i.manzana_id",
+    "        WHERE ABS(COALESCE(s.dem,-1)-COALESCE(i.demanda,-1)) > 0.01)",
+    "  FROM manzana_indicador;",
+  ].join("\n");
+  const d4 = execFileSync("/opt/lampp/bin/mysql", ["-uroot", "geometropolitano", "-B", "-N", "-e", SQL4C],
+    { encoding: "utf8", timeout: 30000 }).trim().split(/\s+/).map(Number);
+  const [filas4c, mal4c, conDem, gradientes, totalAlu, maxAlu, desfase] = d4;
+  check("4c: demanda en radio cuadra con el padron y el score",
+    filas4c === 92652 && mal4c === 0 && conDem > 0 && gradientes >= 50
+      && maxAlu > 0 && maxAlu <= totalAlu && desfase === 0,
+    `${conDem} mz con demanda · ${gradientes} valores · max=${maxAlu}/${totalAlu} · desfase=${desfase}`);
+} catch (e) {
+  check("4c: demanda en radio cuadra con el padron y el score", false,
+    "no verificable: " + String(e.message).slice(0, 80));
+}
+
 // ------------------------------------------------------- scoring (F4)
 const sc = await get("scoring");
 check("scoring responde 200 + JSON", sc.status === 200 && sc.json?.ok === true, `status=${sc.status}`);
@@ -576,13 +715,19 @@ const rSc = sc.json?.resumen || {};
 check("scoring: resumen con 92.652 manzanas y 71.270 alta",
   rSc.manzanas === 92652 && rSc.conf_alta === 71270 && rSc.ioc_min === 0
     && rSc.ioc_max <= 100 && rSc.ioc_max >= 90 && rSc.ioc_prom > 0
-    && typeof rSc.acc_prom === "number" && rSc.acc_prom >= 0 && rSc.acc_prom <= 100,
-  `mz=${rSc.manzanas} conf_alta=${rSc.conf_alta} ioc=${rSc.ioc_prom} (${rSc.ioc_min}..${rSc.ioc_max}) acc=${rSc.acc_prom}`);
+    && typeof rSc.acc_prom === "number" && rSc.acc_prom >= 0 && rSc.acc_prom <= 100
+    && typeof rSc.dem_prom === "number" && rSc.dem_prom > 0 && rSc.dem_prom <= 100,
+  `mz=${rSc.manzanas} conf_alta=${rSc.conf_alta} ioc=${rSc.ioc_prom} (${rSc.ioc_min}..${rSc.ioc_max}) acc=${rSc.acc_prom} dem=${rSc.dem_prom}`);
 const scNotas = (sc.json?.notas || []).join(" | ");
 check("scoring: formula de 4 dimensiones documentada",
   /0,35\*Mercado/.test(scNotas) && /0,25\*NivelSocioeconomico/.test(scNotas)
     && /0,20\*Ecosistema/.test(scNotas) && /0,20\*Accesibilidad/.test(scNotas),
   scNotas.slice(0, 170));
+check("scoring: ajuste por rubro documentado (competencia activa + bono demanda)",
+  /12\*afin_/.test(scNotas) && /competidores ACTIVOS/.test(scNotas)
+    && /1,00 gastronomia/.test(scNotas) && /0,05 automotriz/.test(scNotas)
+    && /Demanda \(dem\)/.test(scNotas),
+  scNotas.slice(-260));
 const scEst = sc.json?.por_estrato || [];
 check("scoring: 5 estratos y ioc crece de E1 a E5",
   scEst.length === 5 && scEst[0]?.estrato === 1 && scEst[4]?.estrato === 5
@@ -607,8 +752,12 @@ try {
     "       (SELECT COUNT(*) FROM manzana_score WHERE ioc_base<0 OR ioc_base>100) FUERA,",
     "       COALESCE(SUM(comp_cuidado),0)+COALESCE(SUM(comp_gastronomia),0)+COALESCE(SUM(comp_alimentos),0)",
     "         +COALESCE(SUM(comp_salud),0)+COALESCE(SUM(comp_financiero),0)+COALESCE(SUM(comp_automotriz),0) COMP,",
-    "       (SELECT COUNT(*) FROM manzana_score WHERE ioc_gastronomia IS NOT NULL AND (ioc_gastronomia<0 OR ioc_gastronomia>100 OR ioc_gastronomia>ioc_base))",
-    "       +(SELECT COUNT(*) FROM manzana_score WHERE ioc_financiero IS NOT NULL AND (ioc_financiero<0 OR ioc_financiero>100 OR ioc_financiero>ioc_base)) MAL",
+    "       (SELECT COUNT(*) FROM manzana_score WHERE ioc_gastronomia IS NULL OR ioc_gastronomia<0 OR ioc_gastronomia>100",
+    "        OR ABS(ioc_gastronomia - LEAST(100,GREATEST(0,ROUND(ioc_base-30*sat_gastronomia",
+    "          +0.1200*COALESCE(dem,0),2))))>0.01)",
+    "       +(SELECT COUNT(*) FROM manzana_score WHERE ioc_financiero IS NULL OR ioc_financiero<0 OR ioc_financiero>100",
+    "        OR ABS(ioc_financiero - LEAST(100,GREATEST(0,ROUND(ioc_base-30*sat_financiero",
+    "          +0.0240*COALESCE(dem,0),2))))>0.01) MAL",
     "  FROM manzana_score;",
   ].join("\n");
   const n = execFileSync("/opt/lampp/bin/mysql", ["-uroot", "geometropolitano", "-B", "-N", "-e", SQL],
@@ -616,12 +765,12 @@ try {
   const [filas, sinIoc, fuera, comp, mal] = n;
   check("F4: 92.652 filas, ioc completo y en rango",
     filas === 92652 && sinIoc === 0 && fuera === 0, `${filas} filas · ${sinIoc} NULL · ${fuera} fuera`);
-  check("F4: 16.502 competidores asignados y ioc por rubro acotado",
+  check("F4: 16.502 competidores y formula ioc_r con bono de demanda",
     comp === 16502 && mal === 0, `comp=${comp} · ${mal} violaciones`);
 } catch (e) {
   const msg = "no verificable: " + String(e.message).slice(0, 80);
   check("F4: 92.652 filas, ioc completo y en rango", false, msg);
-  check("F4: 16.502 competidores asignados y ioc por rubro acotado", false, msg);
+  check("F4: 16.502 competidores y formula ioc_r con bono de demanda", false, msg);
 }
 
 // ---------------------------------------------------------------- 4a dimension (anclas)

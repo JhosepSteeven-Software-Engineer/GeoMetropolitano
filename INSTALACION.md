@@ -56,7 +56,7 @@ otro, comprueba `Options -Indexes` y `.htaccess` habilitados.
    (~2–4 minutos). Si se interrumpe (cierre de pestaña, caída de red), vuelve
    a pulsar: **el progreso se conserva** y continúa donde estaba.
 
-6. **Paso 3 — Finalizar instalación.** Verifica que las 21 tablas existen con
+6. **Paso 3 — Finalizar instalación.** Verifica que las 22 tablas existen con
    sus filas (43 distritos, 92.655 manzanas, 17.967 empresas…), escribe
    `config/conexion.php` (credenciales que usa la app), crea `instalado.lock`
    (bloquea reinstalaciones) y **borra `instalar.php`**.
@@ -125,7 +125,7 @@ esperado, no es un error).
 
 ## 8. Contenido que instala (verificación)
 
-Tras el paso 3, la BD debe tener exactamente 21 tablas. Conteos de control:
+Tras el paso 3, la BD debe tener exactamente 22 tablas. Conteos de control:
 
 | Tabla | Filas |
 |---|---|
@@ -133,6 +133,7 @@ Tras el paso 3, la BD debe tener exactamente 21 tablas. Conteos de control:
 | `manzana` | 92.655 |
 | `empresa` | 17.967 |
 | `ancla` | 53.756 |
+| `minedu_local` | ~10.007 |
 | `uso_suelo` | 108.602 |
 | `via` | 1.375 |
 

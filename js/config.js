@@ -152,6 +152,13 @@
       resumen: function (ubigeo) {
         return "api/?action=resumen&ubigeo=" + encodeURIComponent(ubigeo);
       },
+      // Ficha del lugar (una sola llamada: manzana + score + entorno + procedencia)
+      ficha: function (idmanzana, secuencia, rubro) {
+        var u = "api/?action=ficha&idmanzana=" + encodeURIComponent(idmanzana) +
+          "&secuencia=" + encodeURIComponent(secuencia || 1);
+        if (rubro && rubro !== "ninguno") u += "&rubro=" + encodeURIComponent(rubro);
+        return u;
+      },
     },
   };
 

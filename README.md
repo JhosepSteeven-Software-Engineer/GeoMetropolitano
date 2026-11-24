@@ -38,7 +38,7 @@ GitHub: su origen, filas, fecha y licencia viven en el catálogo
 
 En cada push, GitHub Actions ejecuta `.github/workflows/ci.yml`:
 `php -l`, `node --check`, arranque del CLI y **carga de `db/schema.sql` en
-MariaDB 10.4** (12 tablas, 37 columnas en `manzana_indicador`, índice espacial
+MariaDB 10.4** (13 tablas, 41 columnas en `manzana_indicador`, índice espacial
 de `uso_suelo`). La puerta completa (`node tools/f7.mjs`: BD + API + interfaz)
 se corre en local porque necesita los datos crudos y Chrome headless.
 
@@ -51,7 +51,7 @@ los datos fuente a sus carpetas y seguir la secuencia de `## Comandos`.
 | --- | --- | --- |
 | Datos | `stratos/`, `censo/`, `vias/`, `anclas/`, `uso/` | Fuentes en crudo (INEI, CENEPRED, RENIPRESS, OSM, MINEDU, zonificacion OGIT) |
 | ETL | `tools/importar.php` | 15 pasos: esquema → distritos → manzanas → vias → negocio → rubros → osm → empresa → censo → anclas → uso → indicadores → scoring → catalogo → auditoria |
-| BD | `db/schema.sql`, MySQL `geometropolitano` | 21 tablas; `manzana_indicador` (37 col) y `manzana_score` (25 col) son el feature store |
+| BD | `db/schema.sql`, MySQL `geometropolitano` | 22 tablas; `manzana_indicador` (41 col) y `manzana_score` (26 col) son el feature store; `minedu_local` guarda la matrícula por local y alimenta la demanda a 300 m |
 | API | `api/index.php` | JSON con CORS abierto; gzip automático y caché de 600 s |
 | UI | `index.html`, `js/app.js`, `css/app.css` | MapLibre GL; mapa limpio por defecto, capas encendidas por filtro |
 | Bitácora | `MAÑANA.md` | Diario completo de decisiones, bugs y números de cada etapa |
@@ -62,19 +62,20 @@ los datos fuente a sus carpetas y seguir la secuencia de `## Comandos`.
 php tools/importar.php esquema      # crear tablas ( --recrear para limpiar )
 php tools/importar.php anclas       # RENIPRESS + OpenStreetMap (6 tipos) + padron MINEDU
 php tools/importar.php uso          # zonificacion OGIT (108.602 poligonos) -> uso por manzana
-php tools/importar.php indicadores  # feature store por manzana
-php tools/importar.php scoring      # índice ioc
+php tools/importar.php indicadores  # feature store por manzana + demanda MINEDU a 300 m
+php tools/importar.php scoring      # ioc_base 4D + ajuste por rubro (competencia activa y demanda)
 php tools/importar.php catalogo     # fuentes + diccionario de datos
-php tools/importar.php auditoria    # 70 comprobaciones, 8 avisos conocidos
+php tools/importar.php auditoria    # 71 comprobaciones, 8 avisos conocidos
 
-node tools/api-check.mjs   # 132 comprobaciones de la API
-node tools/verify.mjs      # 58 comprobaciones de la interfaz
-node tools/f7.mjs          # las tres anteriores de punta a punta
-php tools/robustez.php     # sensibilidad del índice a otros pesos (solo lectura)
+node tools/api-check.mjs   # 150 comprobaciones de la API
+node tools/verify.mjs      # 67 comprobaciones de la interfaz
+node tools/f7.mjs          # las anteriores + PDF, de punta a punta
+php tools/robustez.php     # sensibilidad de pesos, TOP-N y demanda por rubro (solo lectura)
+node tools/reporte_pdf.mjs 150131001000010 gastronomia ficha.pdf  # PDF A4
 ```
 
-Estado actual: **`f7` → 5/5**, auditoría de BD limpia, 0 fallos en API e
-interfaz.
+Estado actual: **`f7` → 6/6**, auditoría de BD limpia, 0 fallos en API e
+interfaz, PDF de la ficha generado y validado.
 
 ## Fuentes
 
@@ -84,14 +85,78 @@ interfaz.
 | CPV 2017 (CENEPRED/INEI) | Censo en 71.270 manzanas | Uso informativo |
 | RENIPRESS (SUSALUD/MINSA) | 5.412 anclas de salud con coordenadas | ODC-By |
 | OpenStreetMap | 46.326 anclas de proximidad (educación, transporte, servicios, ocio, deporte, turismo), locales, vías | ODbL |
-| MINEDU / ESCALE (PADRON IIEE) | 2.018 locales educativos activos que OSM no cubría a 100 m | Uso libre citando MINEDU (Ley 27806) |
+| MINEDU / ESCALE (PADRON IIEE) | 10.007 locales activos con matrícula/docentes (`minedu_local`); 2.021 que OSM no cubría a 100 m pasan además a `ancla` | Uso libre citando MINEDU (Ley 27806) |
 | ATU (transporte formal) | Descartado: portales de datos abiertos caídos, sin GTFS de Lima y sin API pública (detalle en `MAÑANA.md`); `transporte` sale de OSM | — |
 | Urbania.pe / demo geobusiness | Alquiler de locales y precios (datos de demostración) | Demo |
 | OGIT / MML · zonificación vigente 03-2026 | 108.602 polígonos de uso de suelo: `uso`, clase oficial y nivel de comercio permitido (0/1/2) en 89.189 manzanas (96,3 %) | Uso público citando la fuente |
 
 El catálogo completo (estado, filas y fecha de ingesta de cada fuente) está en
-`api/?action=fuentes`; el diccionario de las 273 columnas del modelo, en la misma
-respuesta.
+`api/?action=fuentes`; el diccionario de las 291 columnas del modelo, en la misma
+respuesta. La matrícula y docentes por local se consultan en
+`api/?action=minedu[&ubigeo=150122]`; la demanda cautiva ya integrada por manzana
+(alumnos de colegios a ≤300 m, percentil 0..100) está en `manzanas_geojson` y en
+`api/?action=indicadores|scoring`.
+
+## Índice de oportunidad (F4)
+
+`ioc_base` (0..100) = **0,35 Mercado + 0,25 NSE + 0,20 Ecosistema +
+0,20 Accesibilidad**, cada componente en percentil. La Demanda no es un quinto
+peso genérico: entra como **ajuste explicable por rubro**:
+
+```
+ioc_<rubro> = clamp(0..100, ioc_base - 30*sat_<rubro> + 12*afin_<rubro>*dem/100)
+```
+
+- `sat_<rubro>`: percentil de competidores del rubro **activos**
+  (`empresa.activa = 1`) dentro de la manzana; descuenta hasta 30 puntos.
+- `dem`: percentil de alumnos de colegios MINEDU a ≤300 m (población cautiva
+  en horario escolar, no residentes ni flujo peatonal).
+- `afin_<rubro>`: gastronomía 1,00 · cuidado 0,60 · alimentos 0,50 · salud
+  0,35 · financiero 0,20 · automotriz 0,05. El bono máximo es 12 puntos y se
+  escala por afinidad: un colegio favorece la comida, no la venta de autos.
+
+Validación (datos reales, 92.652 manzanas):
+
+- Auditoría de BD: **0 violaciones** de la fórmula en los 6 rubros; robustez:
+  la reproduce en **6/6 rubros** (tolerancia 0,015 por redondeo).
+- Frente al ranking anterior sin bono, el TOP-1000 comparte **89,7 %**
+  (cuidado), **86,9 %** (gastronomía), **92,2 %** (alimentos), **93,9 %**
+  (salud), **96,6 %** (financiero) y **99,0 %** (automotriz): el cambio es
+  proporcional a la afinidad, no un vuelco arbitrario.
+- Al quitar el bono (`K=0`) el solapamiento del TOP-1000 es 86,9–99,0 % y la
+  concentración espacial (mayor bloque de ~1 km) varía ≤0,1 pp; con `K=18`
+  el TOP-100 de gastronomía coincide solo 34 %: el bono de 12 es deliberadamente
+  conservador.
+- La ficha del popup desglosa `descuento competencia` y `bono demanda` para
+  que cada recomendación pueda auditarse, no solo mostrarse.
+
+## Ficha del lugar y reporte PDF (H2)
+
+Toda recomendación puede abrirse y auditarse en una ficha: el botón **«Ver ficha
+completa →»** del popup de una manzana llama a
+`api/?action=ficha&idmanzana=<id>[&secuencia=1][&rubro=gastronomia]`, una sola
+respuesta que reúne localización, población, demanda cautiva, accesibilidad, los
+6 `ioc_<rubro>` desglosados (rivales activos, saturación, descuento y bono),
+entorno competitivo con el radio del rubro, zonificación, comparadores
+(distrito y Lima), procedencia de cada campo y la fórmula aplicada. El rubro es
+el activo en el mapa; sin rubro se usa el índice base y el radio de 400 m.
+
+La misma respuesta alimenta dos vistas con un único renderizador (`js/ficha.js`):
+
+- `#fichaLugar` en `index.html`: modal con 8 secciones, cerrable con Esc, que
+  enlaza a la ficha autónoma y ofrece **Imprimir / guardar PDF**.
+- `ficha.html?idmanzana=<id>&rubro=<rubro>`: página imprimible con `@media
+  print` en A4 (`css/ficha.css`), sin dependencias del mapa.
+- `node tools/reporte_pdf.mjs <id> [rubro] [salida.pdf]`: genera el PDF con
+  Chrome headless vía CDP (`Page.printToPDF`), sin librerías externas. La salida
+  de prueba para San Isidro es un PDF 1.4 de **2 páginas A4** (~154 KB) con el
+  desglose y la procedencia; `f7` comprueba su firma `%PDF-` y tamaño.
+
+Los 8 checks de contrato del endpoint y 9 nuevos checks de interfaz (modal,
+enlace, rubro activo, cierre, página, hoja de impresión y sección 8 sin
+desbordar) están incluidos en los totales de 150 y 67. La tabla de procedencia
+usa `table-layout: fixed` y ajuste de palabras para que las 5 columnas quepan
+en A4; el generador de PDF y `f7` verifican que no se recorte.
 
 ## Rendimiento
 

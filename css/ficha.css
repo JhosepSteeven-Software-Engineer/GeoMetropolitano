@@ -1,0 +1,269 @@
+/* =========================================================
+   GeoMetropolitano · Ficha del lugar (H2)
+   Modal sobre el mapa + pagina imprimible / PDF.
+   ========================================================= */
+
+.ficha-modal[hidden] { display: none; }
+body.ficha-abierta { overflow: hidden; }
+
+/* Boton dentro del popup de manzana (el popup se inyecta en el DOM) */
+.pop-ficha-btn {
+  display: block;
+  width: 100%;
+  margin-top: 9px;
+  padding: 7px 10px;
+  border: 1px solid var(--brand-accent, #e43540);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--brand-accent, #e43540);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pop-ficha-btn:hover { background: #fff5f5; }
+
+.ficha-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.ficha-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(20, 26, 38, 0.62);
+  backdrop-filter: blur(2px);
+}
+.ficha-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(980px, 100%);
+  max-height: calc(100vh - 48px);
+  background: var(--surface, #fff);
+  color: var(--surface-ink, #2c313f);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg, 0 12px 30px rgba(20, 26, 38, 0.3));
+  overflow: hidden;
+}
+.ficha-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid #e4e7ec;
+  background: #fafbfc;
+}
+.ficha-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--brand-accent, #e43540);
+}
+.ficha-head h2, .ficha-page-head h1 {
+  margin-top: 4px;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 750;
+}
+.ficha-sub { margin-top: 3px; font-size: 12px; color: var(--surface-muted, #6b7684); }
+.ficha-x {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid #dfe3e8;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--surface-ink, #2c313f);
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ficha-x:hover { background: #f2f3f5; }
+
+.ficha-body, #fichaRoot { padding: 16px 22px; overflow-y: auto; }
+.ficha-cargando, .ficha-error { padding: 24px 0; color: var(--surface-muted, #6b7684); }
+.ficha-error { color: #b3261e; font-weight: 600; }
+
+.ficha-resumen {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.ficha-resumen > div {
+  padding: 10px 12px;
+  border: 1px solid #e4e7ec;
+  border-radius: var(--radius-md, 8px);
+  background: #fafbfc;
+}
+.ficha-resumen span { display: block; font-size: 11px; color: var(--surface-muted, #6b7684); }
+.ficha-resumen b { display: block; margin-top: 2px; font-size: 21px; font-variant-numeric: tabular-nums; }
+.ficha-resumen small { font-size: 12px; color: var(--surface-muted, #6b7684); }
+.ficha-resumen .ficha-go { border-color: #f0b9bc; background: #fff5f5; }
+.ficha-resumen .ficha-go b { color: var(--brand-accent, #e43540); }
+
+.ficha-secc { margin: 0 0 18px; break-inside: avoid; }
+.ficha-secc h3 {
+  margin-bottom: 8px;
+  padding-bottom: 5px;
+  border-bottom: 2px solid #eef0f3;
+  font-size: 14px;
+  font-weight: 750;
+}
+.ficha-secc h3 em {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-ink, #2c313f);
+  color: #fff;
+  font-size: 11px;
+  font-style: normal;
+}
+.ficha-cols { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px 20px; }
+.ficha-kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px dotted #e4e7ec;
+  font-size: 12px;
+}
+.ficha-kv span { color: var(--surface-muted, #6b7684); }
+.ficha-kv b { text-align: right; font-variant-numeric: tabular-nums; }
+.ficha-nota {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--surface-muted, #6b7684);
+}
+.ficha-notas { margin: 8px 0 0 18px; font-size: 11px; line-height: 1.6; color: var(--surface-muted, #6b7684); }
+
+.ficha-tabla { width: 100%; border-collapse: collapse; font-size: 11px; }
+.ficha-tabla th, .ficha-tabla td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #e9ecef;
+  text-align: right;
+  white-space: nowrap;
+}
+.ficha-tabla th:first-child, .ficha-tabla td:first-child { text-align: left; white-space: normal; }
+.ficha-tabla th { background: #f6f7f9; font-weight: 700; }
+.ficha-tabla td { font-variant-numeric: tabular-nums; }
+.ficha-tabla .ficha-sel { background: #fff5f5; font-weight: 700; }
+.ficha-ioc th:nth-child(2), .ficha-ioc td:nth-child(2) { text-align: center; }
+
+/* La tabla de procedencia tiene 5 columnas y textos largos: se reparte el
+   ancho disponible y se ajusta, en vez de desbordar el papel A4. */
+.ficha-proc { table-layout: fixed; }
+.ficha-proc th:nth-child(1), .ficha-proc td:nth-child(1) { width: 23%; }
+.ficha-proc th:nth-child(2), .ficha-proc td:nth-child(2) { width: 37%; }
+.ficha-proc th:nth-child(3), .ficha-proc td:nth-child(3) { width: 13%; }
+.ficha-proc th:nth-child(4), .ficha-proc td:nth-child(4) { width: 17%; }
+.ficha-proc th:nth-child(5), .ficha-proc td:nth-child(5) { width: 10%; }
+.ficha-proc th, .ficha-proc td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  vertical-align: top;
+}
+.ficha-proc td:first-child { font-weight: 600; }
+
+.ficha-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 22px;
+  border-top: 1px solid #e4e7ec;
+  background: #fafbfc;
+}
+.ficha-btn {
+  display: inline-block;
+  padding: 8px 14px;
+  border: 1px solid var(--brand-accent, #e43540);
+  border-radius: 6px;
+  background: var(--brand-accent, #e43540);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.ficha-btn:hover { filter: brightness(0.94); }
+.ficha-btn-sec { background: #fff; color: var(--brand-accent, #e43540); }
+.ficha-pie { margin-top: 12px; font-size: 10px; color: var(--surface-muted, #6b7684); }
+
+/* Pagina autonoma (ficha.html) */
+body { margin: 0; }
+.ficha-page {
+  min-height: 100vh;
+  background: #eef0f3;
+  font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: #2c313f;
+}
+.ficha-page #fichaRoot {
+  width: min(980px, 100%);
+  margin: 20px auto 40px;
+  padding: 22px;
+  background: #fff;
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(20, 26, 38, 0.18));
+  overflow: visible;
+}
+.ficha-page-head { margin-bottom: 16px; padding-bottom: 10px; border-bottom: 2px solid #eef0f3; }
+.ficha-print-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: -4px 0 16px;
+  font-size: 12px;
+}
+.ficha-print-bar a { color: var(--surface-muted, #6b7684); }
+
+@media (max-width: 720px) {
+  .ficha-modal { padding: 8px; }
+  .ficha-card { max-height: calc(100vh - 16px); }
+  .ficha-resumen { grid-template-columns: repeat(2, 1fr); }
+  .ficha-cols { grid-template-columns: 1fr; }
+  .ficha-tabla { font-size: 10px; }
+}
+
+@media print {
+  @page { size: A4; margin: 13mm; }
+  html, body { background: #fff !important; overflow: visible !important; }
+  body > *:not(#fichaLugar):not(#fichaRoot) { display: none !important; }
+  #fichaLugar {
+    position: static !important;
+    display: block !important;
+    padding: 0 !important;
+    inset: auto !important;
+  }
+  .ficha-backdrop, .ficha-x, .ficha-foot, .ficha-print-bar, .pop-ficha-btn {
+    display: none !important;
+  }
+  .ficha-card, .ficha-page #fichaRoot {
+    width: 100% !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .ficha-body { padding: 0 !important; overflow: visible !important; }
+  .ficha-secc, .ficha-tabla tr { break-inside: avoid; }
+  .ficha-proc { font-size: 8.5px; }
+  .ficha-proc th, .ficha-proc td { padding: 4px 5px; line-height: 1.35; }
+  .ficha-head { padding: 0 0 8px !important; background: #fff !important; }
+  .ficha-resumen { break-inside: avoid; }
+  a { text-decoration: none; color: inherit; }
+}

@@ -158,6 +158,35 @@ CREATE TABLE IF NOT EXISTS ancla (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------
+-- minedu_local · padrón COMPLETO de locales educativos activos con
+--   estadistica/talumno, tdocente, tseccion e imputado de ESCALE.
+--   Se guarda aparte de `ancla` porque esa tabla solo conserva los locales
+--   que OSM no cubría (2.018 de 10.009); descartar los otros nos quitaría
+--   el 80 % de la población cautiva que queremos medir.
+--   Una fila por codlocal (único en el padrón, verificado sobre 10.009).
+-- ---------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS minedu_local (
+  codlocal      VARCHAR(40)  NOT NULL,          -- clave del padrón ESCALE
+  ubigeo        CHAR(6)      NULL,
+  nombre        VARCHAR(200) NULL,
+  direccion     VARCHAR(250) NULL,
+  area          VARCHAR(20)  NULL,
+  niveles       VARCHAR(120) NULL,
+  instituciones SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  alumnos       INT UNSIGNED NOT NULL DEFAULT 0, -- estadistica/talumno (suma por codlocal)
+  docentes      INT UNSIGNED NOT NULL DEFAULT 0, -- estadistica/tdocente
+  secciones     INT UNSIGNED NOT NULL DEFAULT 0, -- estadistica/tseccion
+  imputado      TINYINT UNSIGNED NULL,          -- 1/2 = dato imputado por ESCALE
+  fuente_id     INT UNSIGNED NULL,
+  geom          POINT        NOT NULL,
+  PRIMARY KEY (codlocal),
+  KEY k_minedu_local_ubigeo (ubigeo),
+  SPATIAL KEY sp_minedu_local_geom (geom),
+  CONSTRAINT fk_minedu_local_fuente FOREIGN KEY (fuente_id)
+    REFERENCES fuente (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------------------------------------------------------------
 -- importacion_log · trazabilidad: cada archivo importado deja fila
 -- ---------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS importacion_log (
@@ -335,6 +364,13 @@ CREATE TABLE IF NOT EXISTS manzana_indicador (
   n_turismo            INT UNSIGNED NOT NULL DEFAULT 0, -- hoteles, hostales, atracciones, ...
   n_ancla_radio        INT UNSIGNED NOT NULL DEFAULT 0, -- anclas ACTIVAS a <=500 m del centroide
   accesibilidad        DOUBLE       NULL,              -- 0..100 (percentil de n_ancla_radio)
+  -- demanda cautiva (4c dimension): locales educativos del padron ESCALE a
+  -- <= RADIO_DEMANDA_M (300 m) del centroide. Poblacion cautiva en horario
+  -- escolar (alumnos + docentes), NO residentes ni flujo peatonal.
+  n_educ_radio         INT UNSIGNED NOT NULL DEFAULT 0,
+  alumnos_radio        INT UNSIGNED NOT NULL DEFAULT 0,
+  docentes_radio       INT UNSIGNED NOT NULL DEFAULT 0,
+  demanda              DOUBLE       NULL,              -- 0..100 (percentil de alumnos_radio)
   -- uso de suelo (capa de permisos, paso `uso`): poligono de zonificacion que
   -- contiene el centroide. NULL = manzana fuera de la capa / sin poligono.
   uso                  VARCHAR(16)  NULL,              -- residencial, comercial, industrial, ...
@@ -361,7 +397,11 @@ ALTER TABLE manzana_indicador
   ADD COLUMN IF NOT EXISTS n_deporte       INT UNSIGNED NOT NULL DEFAULT 0 AFTER n_ocio,
   ADD COLUMN IF NOT EXISTS n_turismo       INT UNSIGNED NOT NULL DEFAULT 0 AFTER n_deporte,
   ADD COLUMN IF NOT EXISTS accesibilidad   DOUBLE NULL AFTER n_ancla_radio,
-  ADD COLUMN IF NOT EXISTS uso             VARCHAR(16) NULL AFTER accesibilidad,
+  ADD COLUMN IF NOT EXISTS n_educ_radio    INT UNSIGNED NOT NULL DEFAULT 0 AFTER accesibilidad,
+  ADD COLUMN IF NOT EXISTS alumnos_radio   INT UNSIGNED NOT NULL DEFAULT 0 AFTER n_educ_radio,
+  ADD COLUMN IF NOT EXISTS docentes_radio  INT UNSIGNED NOT NULL DEFAULT 0 AFTER alumnos_radio,
+  ADD COLUMN IF NOT EXISTS demanda         DOUBLE NULL AFTER docentes_radio,
+  ADD COLUMN IF NOT EXISTS uso             VARCHAR(16) NULL AFTER demanda,
   ADD COLUMN IF NOT EXISTS uso_zona        VARCHAR(160) NULL AFTER uso,
   ADD COLUMN IF NOT EXISTS uso_comercio    TINYINT UNSIGNED NULL AFTER uso_zona,
   ADD KEY IF NOT EXISTS k_ind_accesibilidad (accesibilidad),
@@ -377,8 +417,10 @@ ALTER TABLE manzana_indicador
 --   confianza 'baja'). Accesibilidad = P(anclas de salud+educacion+transporte
 --   en la manzana), disponible para TODAS las manzanas (no depende del censo).
 --   Por rubro: competidores del mismo rubro en la manzana (comp_*), su
---   percentil (sat_*, 0..1) y el indice recortado ioc_* = max(0, base - 30*sat).
---   Pesos y formula documentados en el diccionario y en MAÑANA.md (F4).
+--   percentil (sat_*, 0..1) y el indice ajustado
+--   ioc_* = clamp(0..100, base - 30*sat_* + 12*afin_*dem/100), con afinidad
+--   por rubro (gastronomia 1,00 ... automotriz 0,05). Competencia = locales
+--   activos. Pesos y formula documentados en el diccionario y MAÑANA.md (F4).
 -- ---------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS manzana_score (
   manzana_id           INT UNSIGNED NOT NULL,          -- FK -> manzana.id (secuencia=1)
@@ -387,6 +429,7 @@ CREATE TABLE IF NOT EXISTS manzana_score (
   confianza            ENUM('alta','baja') NOT NULL DEFAULT 'baja',  -- alta: censo completo
   ioc_base             DOUBLE       NULL,              -- 0..100 (sin ajuste de competencia)
   acc                  DOUBLE       NULL,              -- 0..100 (accesibilidad, 4a dimension)
+  dem                  DOUBLE       NULL,              -- 0..100 (demanda cautiva, 4c dimension)
   comp_cuidado    INT UNSIGNED NOT NULL DEFAULT 0,
   comp_gastronomia     INT UNSIGNED NOT NULL DEFAULT 0,
   comp_alimentos       INT UNSIGNED NOT NULL DEFAULT 0,
@@ -416,7 +459,8 @@ CREATE TABLE IF NOT EXISTS manzana_score (
 
 -- Migracion idempotente (MariaDB 10.4).
 ALTER TABLE manzana_score
-  ADD COLUMN IF NOT EXISTS acc DOUBLE NULL AFTER ioc_base;
+  ADD COLUMN IF NOT EXISTS acc DOUBLE NULL AFTER ioc_base,
+  ADD COLUMN IF NOT EXISTS dem DOUBLE NULL AFTER acc;
 
 -- ---------------------------------------------------------------
 -- uso_suelo + uso_zona · capa de PERMISOS / uso de suelo (paso `uso`).

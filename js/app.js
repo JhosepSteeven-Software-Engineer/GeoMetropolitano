@@ -15,6 +15,12 @@
     tinta: "#2c313f",
   };
 
+  // Afinidad de la demanda cautiva por rubro (mismo valor que el ETL F4).
+  var AFIN_DEMANDA = {
+    gastronomia: 1.0, cuidado: 0.6, alimentos: 0.5,
+    salud: 0.35, financiero: 0.2, automotriz: 0.05,
+  };
+
   /* ---------------- Estado ---------------- */
   var state = {
     threeD: false,
@@ -351,6 +357,11 @@
       (p.idx_calidad_vivienda != null ? fila("calidad vivienda", Math.round(p.idx_calidad_vivienda)) : "") +
       (p.accesibilidad != null ? fila("accesibilidad", Math.round(p.accesibilidad) + "/100") : "") +
       (p.n_ancla_radio > 0 ? fila("anclas en 500 m", p.n_ancla_radio) : "") +
+      (p.demanda != null ? fila("demanda cautiva", Math.round(p.demanda) + "/100") : "") +
+      (p.alumnos_radio > 0
+        ? fila("alumnos en 300 m", p.alumnos_radio + (p.n_educ_radio > 0 ? " (" + p.n_educ_radio + " cole)" : ""))
+        : "") +
+      (p.docentes_radio > 0 ? fila("docentes en 300 m", p.docentes_radio) : "") +
       (p.n_salud > 0 ? fila("anclas de salud", p.n_salud) : "") +
       (p.n_educacion > 0 ? fila("anclas de educacion", p.n_educacion) : "") +
       (p.n_transporte > 0 ? fila("anclas de transporte", p.n_transporte) : "") +
@@ -359,7 +370,12 @@
       (p.n_deporte > 0 ? fila("anclas de deporte", p.n_deporte) : "") +
       (p.n_turismo > 0 ? fila("anclas de turismo", p.n_turismo) : "") +
       (state.rubro !== "ninguno" && p["sat_" + state.rubro] != null
-        ? fila("saturacion " + rubroNombre(state.rubro), Math.round(p["sat_" + state.rubro] * 100) + "%")
+        ? fila("saturacion " + rubroNombre(state.rubro), Math.round(p["sat_" + state.rubro] * 100) + "%") +
+          fila("descuento competencia", "-" + (Math.round(p["sat_" + state.rubro] * 300) / 10) + " pts")
+        : "") +
+      (state.rubro !== "ninguno" && p.dem != null && AFIN_DEMANDA[state.rubro] != null
+        ? fila("bono demanda " + rubroNombre(state.rubro),
+            "+" + (Math.round(12 * AFIN_DEMANDA[state.rubro] * p.dem / 10) / 10) + " pts")
         : "");
 
     abrirPopup(
@@ -370,11 +386,27 @@
         scoreHtml +
         (drivers ? '<div style="margin-top:7px">' + drivers + "</div>" : "") +
         '<div class="pop-sat" id="popSat"><em>Calculando entorno…</em></div>' +
+        '<button type="button" class="pop-ficha-btn" data-mz="' + esc(p.idmanzana || "") +
+          '" data-sec="' + esc(p.secuencia || 1) + '" data-rubro="' + esc(state.rubro) +
+          '">Ver ficha completa →</button>' +
       "</div>",
       [lngLat.lng, lngLat.lat]
     );
 
     cargarSaturacion(p);
+  }
+
+  /** H2: el popup se inyecta dinamicamente, por eso la delegacion en document. */
+  function montarBotonFicha() {
+    document.addEventListener("click", function (e) {
+      var b = e.target && e.target.closest ? e.target.closest(".pop-ficha-btn") : null;
+      if (!b || !window.GeoFicha) return;
+      var id = b.getAttribute("data-mz");
+      if (!id) return;
+      var rubro = b.getAttribute("data-rubro") || "ninguno";
+      window.GeoFicha.abrir(id, b.getAttribute("data-sec") || 1,
+        rubro === "ninguno" ? "" : rubro);
+    });
   }
 
   /** G4/G5/H1: entorno con radio por rubro (poblacion, competidores y oportunidad). */
@@ -1190,6 +1222,7 @@
   poblarSelector();
   montarControles();
   montarPaneles();
+  montarBotonFicha();
   mostrarEstado("cargando", "Cargando mapa...");
 
   /* ---------------- API publica ---------------- */
@@ -1209,6 +1242,11 @@
     setRubro: setRubro,
     getRubro: function () { return state.rubro; },
     getNombreRubro: function () { return rubroNombre(state.rubro); },
+    abrirFicha: function (id, sec, rubro) {
+      return window.GeoFicha
+        ? window.GeoFicha.abrir(id, sec || 1, rubro || "")
+        : Promise.reject(new Error("GeoFicha no cargado"));
+    },
     onViewportChange: function (cb) {
       cbViewport.push(cb);
       return function () { var i = cbViewport.indexOf(cb); if (i > -1) cbViewport.splice(i, 1); };

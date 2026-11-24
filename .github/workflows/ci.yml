@@ -37,7 +37,7 @@ jobs:
       - name: node --check
         run: |
           set -eu
-          for f in js/app.js js/config.js tools/api-check.mjs tools/verify.mjs tools/f7.mjs; do
+          for f in js/app.js js/config.js js/ficha.js tools/api-check.mjs tools/verify.mjs tools/f7.mjs tools/reporte_pdf.mjs; do
             node --check "$f"
           done
 
@@ -68,32 +68,36 @@ jobs:
       - name: cargas db/schema.sql
         run: mysql -h 127.0.0.1 -P 3306 -uroot < db/schema.sql
 
-      - name: 12 tablas del esquema + capa de permisos
+      - name: 13 tablas del esquema + capa de permisos
         run: |
           set -eu
           n=$(mysql -h 127.0.0.1 -uroot -B -N -e "
             SELECT COUNT(*) FROM information_schema.tables
              WHERE table_schema = 'geometropolitano' AND table_type = 'BASE TABLE';")
           echo "tablas creadas por schema.sql: $n"
-          test "$n" = "12"
-          for t in uso_suelo uso_zona manzana manzana_indicador manzana_score; do
+          test "$n" = "13"
+          for t in uso_suelo uso_zona manzana manzana_indicador manzana_score minedu_local; do
             mysql -h 127.0.0.1 -uroot -B -N -e "
               SELECT COUNT(*) FROM information_schema.tables
                WHERE table_schema = 'geometropolitano' AND table_name = '$t';" | grep -qx 1
           done
 
-      - name: manzana_indicador con sus 37 columnas (uso, uso_zona, uso_comercio)
+      - name: manzana_indicador con sus 41 columnas (uso + demanda)
         run: |
           set -eu
           c=$(mysql -h 127.0.0.1 -uroot -B -N -e "
             SELECT COUNT(*) FROM information_schema.columns
              WHERE table_schema = 'geometropolitano' AND table_name = 'manzana_indicador';")
           echo "columnas de manzana_indicador: $c"
-          test "$c" = "37"
+          test "$c" = "41"
           mysql -h 127.0.0.1 -uroot -B -N -e "
             SELECT COUNT(*) FROM information_schema.columns
              WHERE table_schema = 'geometropolitano' AND table_name = 'manzana_indicador'
                AND column_name IN ('uso','uso_zona','uso_comercio');" | grep -qx 3
+          mysql -h 127.0.0.1 -uroot -B -N -e "
+            SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = 'geometropolitano' AND table_name = 'manzana_indicador'
+               AND column_name IN ('n_educ_radio','alumnos_radio','docentes_radio','demanda');" | grep -qx 4
 
       - name: indice espacial de uso_suelo
         run: |

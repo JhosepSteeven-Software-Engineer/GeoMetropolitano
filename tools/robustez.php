@@ -15,7 +15,11 @@ declare(strict_types=1);
  *
  * Ademas valida que el escenario base reproduce `manzana_score.ioc_base` y
  * mide la correlacion de la accesion con las otras tres dimensiones (para
- * saber si la 4a aporta informacion nueva). Solo lectura: no toca la BD.
+ * saber si la 4a aporta informacion nueva).
+ *
+ * Segunda parte (4c): reproduce `ioc_<rubro>` con la formula de produccion
+ * (bono de demanda por afinidad) y compara TOP-N y concentracion espacial en
+ * bloques de ~1 km frente a K=0/6/18 y afinidad uniforme. Solo lectura.
  */
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -189,6 +193,101 @@ foreach (ESCENARIOS as $nombre => $w) {
     $rP = pearson($base, $s);
     printf("| %-20s | %5.1f %% | %6.1f %% | %6.1f %% | %6.3f |\n",
         $nombre, $pct[100], $pct[1000], $pct[5000], $rP);
+}
+
+// 4b) 4c · sensibilidad del ajuste por rubro. ¿Cambia el ranking si el bono
+//     de demanda desaparece, se duplica o se reparte por igual entre rubros?
+//     Ademas se mide si el bono concentra el top-1000 en pocos bloques de ~1 km.
+$AFIN_RUBRO = [
+    'gastronomia' => 1.00, 'cuidado' => 0.60, 'alimentos' => 0.50,
+    'salud' => 0.35, 'financiero' => 0.20, 'automotriz' => 0.05,
+];
+$ESC_RUBRO = [
+    'produccion (K=12)' => [12.0, true],
+    'sin bono (K=0)'    => [0.0, true],
+    'bono bajo (K=6)'   => [6.0, true],
+    'bono alto (K=18)'  => [18.0, true],
+    'afin uniforme'     => [12.0, false],
+];
+$concentracion = [];
+foreach ($AFIN_RUBRO as $rubro => $afin) {
+    $qr = $d->query(
+        "SELECT s.manzana_id, s.ioc_base, s.sat_{$rubro}, COALESCE(s.dem,0), s.ioc_{$rubro},
+                CONCAT(FLOOR(ST_X(ST_Centroid(m.geom))*100), ':',
+                       FLOOR(ST_Y(ST_Centroid(m.geom))*100)) AS bloque
+         FROM manzana_score s JOIN manzana m ON m.id = s.manzana_id
+        WHERE m.secuencia = 1"
+    );
+    $mid = $b0 = $sat0 = $dem0 = $bloq = [];
+    $prod0 = [];
+    while ($row = $qr->fetch_row()) {
+        $mid[]  = (int)$row[0];
+        $b0[]   = (float)$row[1];
+        $sat0[] = (float)$row[2];
+        $dem0[] = (float)$row[3];
+        $prod0[(int)$row[0]] = (float)$row[4];
+        $bloq[] = $row[5];
+    }
+    $nr = count($mid);
+    printf("\n=== rubro %s (afin %.2f, %d manzanas) ===\n", $rubro, $afin, $nr);
+    printf("| %-20s | %s | %s | %s | %s | %s |\n",
+        'escenario', 'top-100', 'top-1000', 'top-5000', 'Pearson', 'max bloque');
+    printf("|%-21s|%s|%s|%s|%s|%s|\n", '---', '---', '---', '---', '---', '---');
+    $topsProd = [];
+    $sProd = null;
+    foreach ($ESC_RUBRO as $nombre => [$k, $porRubro]) {
+        $s = [];
+        for ($i = 0; $i < $nr; $i++) {
+            $a = $porRubro ? $afin : 0.5;
+            $v = $b0[$i] - 30.0 * $sat0[$i] + $k * $a * $dem0[$i] / 100.0;
+            $s[$i] = max(0.0, min(100.0, round($v, 2)));
+        }
+        if ($nombre === 'produccion (K=12)') {
+            $dif = 0;
+            $maxDif = 0.0;
+            for ($i = 0; $i < $nr; $i++) {
+                $dd = abs($s[$i] - $prod0[$mid[$i]]);
+                if ($dd > $maxDif) { $maxDif = $dd; }
+                if ($dd > 0.015) { $dif++; }
+            }
+            if ($dif > 0) {
+                fallo("rubro $rubro: la formula de produccion no reproduce ioc_$rubro ($dif descuadres, max $maxDif)");
+            }
+            ok("rubro $rubro: formula de produccion reproduce ioc_$rubro ($nr filas)");
+            $sProd = $s;
+        }
+        $pct = [];
+        $top1000Ids = [];
+        foreach ($tops as $t) {
+            $top = topN($s, $t);
+            $ids = array_map(static function ($i) use ($mid) { return $mid[$i]; }, $top);
+            if ($nombre === 'produccion (K=12)') {
+                $topsProd[$t] = $ids;
+                $pct[$t] = 100.0;
+            } else {
+                $pct[$t] = count(array_intersect($ids, $topsProd[$t])) / $t * 100.0;
+            }
+            if ($t === 1000) { $top1000Ids = $ids; }
+        }
+        // bloques de ~1 km (0,01 grados): ¿donde caen los 1000 mejores?
+        $posById = array_flip($mid);
+        $conteo = [];
+        foreach ($top1000Ids as $topId) {
+            $b = $bloq[$posById[$topId]];
+            $conteo[$b] = ($conteo[$b] ?? 0) + 1;
+        }
+        arsort($conteo);
+        $maxBloque = (int)reset($conteo);
+        $bloquesDist = count($conteo);
+        $concentracion[$rubro][$nombre] = $maxBloque / 10.0;
+        printf("| %-20s | %5.1f %% | %6.1f %% | %6.1f %% | %6.3f | %4d /%d |\n",
+            $nombre, $pct[100], $pct[1000], $pct[5000], pearson($sProd, $s), $maxBloque, $bloquesDist);
+    }
+    $delta = abs($concentracion[$rubro]['produccion (K=12)'] - $concentracion[$rubro]['sin bono (K=0)']);
+    if ($delta > 5.0) {
+        fallo("rubro $rubro: el bono de demanda concentra el top-1000 $delta pp mas que sin bono");
+    }
+    ok("rubro $rubro: concentracion estable con/sin bono (delta $delta pp)");
 }
 
 // 5) informacion nueva de la 4a dimension: correlacion con las otras

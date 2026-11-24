@@ -1,5 +1,5 @@
 // Verificacion integral de la interfaz GeoMetropolitano (CDP)
-// Uso: node tools/verify.mjs     -> 46 checks + capturas en /tmp/opencode/v-*.png
+// Uso: node tools/verify.mjs     -> 67 checks + capturas en /tmp/opencode/v-*.png
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
@@ -458,6 +458,7 @@ try {
     window.__puntoMz = mejor;
     return 'ok';
   })()`);
+  let idUsoMz = "";
   if (popMz === "ok") {
     const p = await ev(`JSON.stringify({x: Math.round(window.__puntoMz.x), y: Math.round(window.__puntoMz.y)})`);
     const { x, y } = JSON.parse(p);
@@ -472,7 +473,7 @@ try {
       /accesibilidad/i.test(txtAcc) && /\/100/.test(txtAcc) && /densidad/i.test(txtAcc),
       txtAcc.replace(/\n/g, " | ").slice(0, 180));
     // F5 · capa de permisos: la manzana clicada trae su zonificacion vigente (OGIT)
-    const idUsoMz = ((/Manzana ([^\s]+)/.exec(txt) || [])[1]) || "";
+    idUsoMz = ((/Manzana ([^\s]+)/.exec(txt) || [])[1]) || "";
     const usoApi = idUsoMz
       ? await fetch("http://localhost/GeoMetropolitano/api/?action=uso&idmanzana=" + encodeURIComponent(idUsoMz))
           .then((r) => r.json()).catch(() => null)
@@ -506,6 +507,46 @@ try {
       && /(Oportunidad (alta|media|baja)|Sin datos|no disponible)/i.test(satTxt),
       `popup=${satNum ? satNum[1] : "s/n"} api=${satApi.radio_m} origen=${satApi.origen} | ${satTxt.replace(/\n/g, " | ").slice(0, 140)}`);
     await shot("9-popup-manzana-radio-rubro");
+    // H2 · la ficha del lugar se abre desde el propio popup y usa el mismo rubro
+    const fBoton = await ev(`(function(){
+      var b=document.querySelector('.pop-ficha-btn');
+      return b?JSON.stringify({mz:b.getAttribute('data-mz'),rubro:b.getAttribute('data-rubro')}):'SIN-BOTON';
+    })()`);
+    const fBotonOk = fBoton !== "SIN-BOTON" && JSON.parse(fBoton).mz === idUsoMz;
+    check("H2: popup ofrece abrir la ficha del lugar", fBotonOk, fBoton);
+    if (fBotonOk) {
+      await ev(`document.querySelector('.pop-ficha-btn').click()`);
+      for (let i = 0; i < 30; i++) {
+        const listo = await ev(`!!(window.GeoFicha && GeoFicha.ultima()
+          && GeoFicha.ultima().idmanzana === ${JSON.stringify(idUsoMz)})`);
+        if (listo) break;
+        await sleep(200);
+      }
+      const f = JSON.parse(await ev(`JSON.stringify({
+        hidden: document.getElementById('fichaLugar').hidden,
+        titulo: document.getElementById('fichaTitulo').textContent,
+        secciones: document.querySelectorAll('#fichaContenido .ficha-secc').length,
+        filasIoc: document.querySelectorAll('#fichaContenido .ficha-ioc tbody tr').length,
+        tablas: document.querySelectorAll('#fichaContenido table').length,
+        botonPdf: !!document.getElementById('btnFichaImprimir'),
+        enlace: document.getElementById('btnFichaCompleta').getAttribute('href'),
+        rubro: window.GeoFicha.ultima() ? window.GeoFicha.ultima().rubro : null
+      })`));
+      check("H2: modal con 8 secciones y 6 rubros desglosados",
+        !f.hidden && f.secciones === 8 && f.filasIoc === 6 && f.tablas >= 3
+        && /Manzana/.test(f.titulo),
+        `secciones=${f.secciones} rubros=${f.filasIoc} tablas=${f.tablas} titulo="${f.titulo}"`);
+      check("H2: boton PDF y enlace a la ficha completa",
+        f.botonPdf && /ficha\.html\?idmanzana=/.test(f.enlace || ""),
+        `pdf=${f.botonPdf} enlace=${f.enlace}`);
+      check("H2: la ficha usa el rubro activo del mapa",
+        f.rubro === (await ev(`GeoMetropolitano.getRubro()`)),
+        `ficha=${f.rubro} mapa=${await ev(`GeoMetropolitano.getRubro()`)}`);
+      await shot("13-ficha-modal");
+      await ev(`document.getElementById('btnFichaCerrar').click()`);
+      check("H2: cierre del modal",
+        (await ev(`document.getElementById('fichaLugar').hidden`)) === true);
+    }
     await ev(`document.querySelector('.maplibregl-popup-close-button') && document.querySelector('.maplibregl-popup-close-button').click()`);
     await sleep(300);
   } else {
@@ -640,6 +681,48 @@ try {
 
   const erroresF6 = (logs.length + exceptions.length) - totalBase;
   check("F6: sin errores de consola", erroresF6 === 0, erroresF6 + " mensajes");
+
+  // 13. H2 · pagina autonoma de la ficha (la que se imprime / guarda como PDF)
+  const idFichaUi = idUsoMz || "150131001000010";
+  await send("Page.navigate", { url: "http://localhost/GeoMetropolitano/ficha.html?idmanzana="
+    + encodeURIComponent(idFichaUi) + "&rubro=gastronomia" });
+  await sleep(1200);
+  for (let i = 0; i < 30; i++) {
+    const n = await ev(`document.querySelectorAll('#fichaRoot .ficha-secc').length`);
+    if (n >= 8) break;
+    await sleep(200);
+  }
+  const fPag = JSON.parse(await ev(`JSON.stringify({
+    titulo: document.title,
+    secciones: document.querySelectorAll('#fichaRoot .ficha-secc').length,
+    h1: (document.querySelector('#fichaRoot h1') || {}).textContent || '',
+    filasIoc: document.querySelectorAll('#fichaRoot .ficha-ioc tbody tr').length,
+    boton: !!document.getElementById('btnFichaImprimir'),
+    procCols: document.querySelectorAll('#fichaRoot .ficha-proc thead th').length,
+    procDesborde: (function(){
+      var t = document.querySelector('#fichaRoot .ficha-proc');
+      return t ? t.scrollWidth - t.clientWidth : 999;
+    })(),
+    error: !!document.querySelector('#fichaRoot .ficha-error'),
+    hoja: [].slice.call(document.styleSheets).some(function(s){return (s.href||'').indexOf('ficha.css')>=0;})
+  })`));
+  check("H2: ficha.html renderiza las 8 secciones con el mismo payload",
+    fPag.secciones === 8 && fPag.filasIoc === 6 && !fPag.error
+    && /Manzana/.test(fPag.h1) && /GeoMetropolitano/.test(fPag.titulo),
+    `secciones=${fPag.secciones} rubros=${fPag.filasIoc} h1="${fPag.h1}"`);
+  check("H2: ficha.html lista para imprimir / guardar PDF",
+    fPag.boton && fPag.hoja, `boton=${fPag.boton} css=${fPag.hoja}`);
+  check("H2: seccion 8 con 5 columnas y sin desbordar el papel",
+    fPag.procCols === 5 && fPag.procDesborde <= 2,
+    `columnas=${fPag.procCols} desborde=${fPag.procDesborde}px`);
+  const reglasPrint = await ev(`(function(){var n=0;
+    [].slice.call(document.styleSheets).forEach(function(s){
+      try{ [].slice.call(s.cssRules).forEach(function(r){
+        if(r.media && r.media.mediaText.indexOf('print')>=0) n++;
+      }); }catch(e){}
+    }); return n;})()`);
+  check("H2: hoja de impresion A4 declarada", reglasPrint >= 1, reglasPrint + " reglas @media print");
+  await shot("14-ficha-pdf");
 
   console.log("\n=== OK (" + ok.length + ") ===");
   ok.forEach((l) => console.log("  ✔ " + l));
