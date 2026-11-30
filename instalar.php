@@ -18,7 +18,7 @@ ini_set('display_errors', '0');
 error_reporting(E_ALL);
 
 /* Clave privada de instalacion: cambiar con `php tools/clave.php "nueva"`. */
-const CLAVE_HASH = '$2y$10$5YPzRpvKW5JuEF43bXYlPeK95nRl3SrCLIcTPa8.xnRSDDz1zb4Yy';
+const CLAVE_HASH = '$2y$10$vhUMS.9GzWo.tM2yRC8TD.9//TcJ/pcRq325t5PXc9g9uInzkt.8G';
 /** Tamaño maximo de sentencias SQL procesadas por peticion AJAX. */
 const BLOQUE_IMPORT = 3145728;
 /** Tablas que deben existir con filas antes de dar por buena la importacion. */
