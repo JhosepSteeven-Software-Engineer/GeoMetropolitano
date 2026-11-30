@@ -25,7 +25,8 @@ Thumbs.db
 /config/.import_*.json
 /instalado.lock
 /db/geometropolitano.sql
-/db/geometropolitano.sql.gz
+# El dump comprimido SI se versiona (pedido de entrega); el .sql crudo no.
+# /db/geometropolitano.sql.gz
 /db/CLAVE.txt
 /GeoMetropolitano*.zip
 /hostinger/
