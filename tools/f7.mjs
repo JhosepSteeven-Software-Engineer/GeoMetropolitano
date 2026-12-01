@@ -122,17 +122,25 @@ try {
     bytes = buf.length;
     firma = buf.subarray(0, 5).toString();
   } catch {}
-  // pdftotext comprueba que la seccion 8 NO este recortada: antes solo salian
-  // "Campo" y "Qué mide" porque la tabla se iba fuera del papel A4.
+  // pdftotext confirma que el informe salio completo: las 6 secciones
+  // narrativas, la tabla de procedencia sin recortes y ningun decimal en el
+  // relato principal (las cifras viven en la API para auditoria).
   const txt = correr("pdftotext", [salida, "-"], 60000);
-  const columnas8 = ["Campo", "Qué mide", "Fuente", "Organización", "Licencia"]
+  const seccionesPdf = ["Veredicto", "Dónde está el punto seleccionado",
+    "Por qué conviene", "Qué conviene hacer ahora",
+    "Puntos críticos del distrito", "De dónde salen los datos"]
+    .filter((s) => txt.out.includes(s));
+  const columnasProc = ["Campo", "Qué mide", "Fuente", "Organización", "Licencia"]
     .every((c) => txt.out.includes(c))
     && /minedu-escala/.test(txt.out) && /derivado/.test(txt.out);
-  registrar("6. reporte PDF de la ficha (Chrome headless)",
-    r.code === 0 && /PDF OK:/.test(r.out) && firma === "%PDF-" && bytes > 20000 && columnas8,
-    bytes ? `${bytes.toLocaleString("es-PE")} bytes · firma ${firma} · seccion 8 ${columnas8 ? "completa" : "RECORTADA"}`
+  const informeCompleto = seccionesPdf.length === 6 && columnasProc
+    && /PDF OK:/.test(r.out) && /6 secciones/.test(r.out)
+    && /5 puntos críticos/.test(r.out) && /relato sin cifras/.test(r.out);
+  registrar("6. reporte PDF interpretativo (Chrome headless)",
+    r.code === 0 && firma === "%PDF-" && bytes > 20000 && informeCompleto,
+    bytes ? `${bytes.toLocaleString("es-PE")} bytes · firma ${firma} · ${seccionesPdf.length}/6 secciones · procedencia ${columnasProc ? "completa" : "RECORTADA"}`
       : "no se genero el PDF",
-    r.out + (columnas8 ? "" : "\npdftotext: " + txt.out.slice(-2000)));
+    r.out + (informeCompleto ? "" : "\npdftotext: " + txt.out.slice(-2000)));
 }
 
 /* ---------------------------------------------------------------- veredicto */

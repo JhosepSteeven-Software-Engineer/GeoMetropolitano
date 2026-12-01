@@ -63,15 +63,30 @@ if (nav.errorText) throw new Error("navegacion fallida: " + nav.errorText);
 let secciones = 0;
 for (let i = 0; i < 50; i++) {
   secciones = await ev(`document.querySelectorAll('#fichaRoot .ficha-secc').length`);
-  if (secciones >= 8) break;
+  if (secciones >= 6) break;
   await sleep(250);
 }
-if (secciones < 8) {
-  const error = await ev(`(document.querySelector('#fichaRoot .ficha-error')||{}).textContent || 'sin ficha'`);
-  throw new Error("la ficha no renderizo: " + error);
+if (secciones < 6) {
+  const error = await ev(`(document.querySelector('#fichaRoot .ficha-error')||{}).textContent || 'sin informe'`);
+  throw new Error("el informe no renderizo: " + error);
 }
 
-// La seccion 8 tiene 5 columnas y se cortaba en A4: se exige que quepan todas.
+// Relato interpretativo: 5 puntos criticos y ninguna cifra en el texto principal.
+const lectura = JSON.parse(await ev(`(function(){
+  var principal = [].slice.call(document.querySelectorAll('#fichaRoot .ficha-secc'))
+    .filter(function(s){return !s.classList.contains('ficha-s-fuentes');})
+    .map(function(s){return s.textContent;}).join(' ');
+  return JSON.stringify({
+    puntos: document.querySelectorAll('#fichaRoot .ficha-top-item').length,
+    lead: document.querySelectorAll('#fichaRoot .ficha-lead').length,
+    cifras: /(^|[^A-Za-z])(ioc|percentil|afinidad|descuento|bono|\\d+[.,]\\d+|\\d+\\/100)/i.test(principal)
+  });
+})()`));
+if (lectura.puntos !== 5 || lectura.lead !== 1 || lectura.cifras) {
+  throw new Error(`relato no interpretativo: ${JSON.stringify(lectura)}`);
+}
+
+// La tabla de procedencia tiene 5 columnas y antes se cortaba en A4.
 const proc = JSON.parse(await ev(`(function(){
   var t = document.querySelector('#fichaRoot .ficha-proc');
   if (!t) return JSON.stringify({cols: 0, desborde: 999});
@@ -79,7 +94,7 @@ const proc = JSON.parse(await ev(`(function(){
     desborde: t.scrollWidth - t.clientWidth});
 })()`));
 if (proc.cols !== 5 || proc.desborde > 2) {
-  throw new Error(`seccion 8 descuadrada: ${proc.cols} columnas, desborde ${proc.desborde}px`);
+  throw new Error(`procedencia descuadrada: ${proc.cols} columnas, desborde ${proc.desborde}px`);
 }
 
 const pdf = await send("Page.printToPDF", {
@@ -87,13 +102,13 @@ const pdf = await send("Page.printToPDF", {
   paperWidth: 8.27, paperHeight: 11.69,       // A4
   marginTop: 0.5, marginBottom: 0.5, marginLeft: 0.45, marginRight: 0.45,
   displayHeaderFooter: true,
-  headerTemplate: '<div style="font-size:8px;width:100%;padding:0 8px;color:#6b7684">GeoMetropolitano · ficha del lugar</div>',
+  headerTemplate: '<div style="font-size:8px;width:100%;padding:0 8px;color:#6b7684">GeoMetropolitano · informe de oportunidad</div>',
   footerTemplate: '<div style="font-size:8px;width:100%;padding:0 8px;text-align:right;color:#6b7684">Página <span class="pageNumber"></span> / <span class="totalPages"></span></div>',
 });
 const buf = Buffer.from(pdf.data, "base64");
 if (buf.subarray(0, 4).toString() !== "%PDF") throw new Error("Chrome no devolvio un PDF valido");
 await writeFile(salida, buf);
 console.log(`PDF OK: ${salida} · ${buf.length.toLocaleString("es-PE")} bytes · ${secciones} secciones · `
-  + `procedencia ${proc.cols} columnas sin desborde · ${url}`);
+  + `5 puntos críticos · relato sin cifras · procedencia ${proc.cols} columnas sin desborde · ${url}`);
 ws.close();
 chrome.kill("SIGKILL");

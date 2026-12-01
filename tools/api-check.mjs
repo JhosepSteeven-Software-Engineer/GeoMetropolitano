@@ -325,6 +325,40 @@ check("ficha: parametros invalidos -> 400/404",
   (await get("ficha")).status === 400
   && (await get(`ficha&idmanzana=${idFicha}&rubro=zzz`)).status === 400
   && (await get("ficha&idmanzana=ZZZZZZ")).status === 404);
+const rel = fi.json?.relato || {};
+const relatoTexto = [rel.veredicto, rel.ubicacion, rel.recomendacion, rel.comparacion, rel.fuentes]
+  .filter(Boolean).join(" ");
+check("ficha: relato de negocio sin cifras ni formulas",
+  typeof rel.titulo === "string" && rel.titulo.length > 3
+  && typeof rel.veredicto === "string" && rel.veredicto.length > 30
+  && Array.isArray(rel.senales) && rel.senales.length === 4
+  && Array.isArray(rel.riesgos) && rel.riesgos.length >= 1
+  && !/(ioc|percentil|afinidad|descuento|bono|\d+[.,]\d+|\d+\/100)/i.test(relatoTexto),
+  `titulo="${rel.titulo || ""}" senales=${(rel.senales || []).length}`);
+check("ficha: nombre del lugar y via de referencia",
+  typeof fi.json?.lugar?.nombre === "string" && fi.json.lugar.nombre.length > 3
+  && typeof fi.json?.vial?.nombre === "string" && fi.json.vial.nombre.length > 3
+  && /^(a pocos pasos|a una cuadra|a dos cuadras|a varias cuadras|en el entorno cercano)$/
+       .test(fi.json?.lugar?.distancia_txt || ""),
+  `lugar="${fi.json?.lugar?.nombre || ""}" via="${fi.json?.vial?.nombre || ""}"`);
+const criticos = fi.json?.puntos_criticos || [];
+check("ficha: cinco puntos criticos con nombre, ubicacion y motivo",
+  criticos.length === 5 && criticos.every((p, i) => p.puesto === i + 1
+    && typeof p.nombre === "string" && p.nombre.length > 2
+    && typeof p.ubicacion === "string" && p.ubicacion.length > 2
+    && typeof p.porque === "string" && p.porque.length > 10
+    && typeof p.etiqueta === "string" && p.etiqueta.length > 2),
+  criticos.map((p) => p.orden + ":" + p.nombre).join(" | "));
+const panelTop5 = [...fmz]
+  .filter((f) => typeof f.properties.ioc_gastronomia === "number")
+  .sort((a, b) => b.properties.ioc_gastronomia - a.properties.ioc_gastronomia
+                  || String(a.properties.idmanzana).localeCompare(String(b.properties.idmanzana)))
+  .slice(0, 5)
+  .map((f) => f.properties.idmanzana);
+check("ficha: los criticos son el Top 5 del panel del distrito",
+  panelTop5.length === 5 && criticos.length === 5
+  && panelTop5.every((id, i) => id === criticos[i]?.idmanzana),
+  `panel=${panelTop5.join(",")} ficha=${criticos.map((p) => p.idmanzana).join(",")}`);
 check("ficha responde rapido", fi.ms < 3000, `${fi.ms}ms`);
 
 // ---------------------------------------------------------------- resumen / saturacion

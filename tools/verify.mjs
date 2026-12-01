@@ -1,5 +1,5 @@
 // Verificacion integral de la interfaz GeoMetropolitano (CDP)
-// Uso: node tools/verify.mjs     -> 67 checks + capturas en /tmp/opencode/v-*.png
+// Uso: node tools/verify.mjs     -> 68 checks + capturas en /tmp/opencode/v-*.png
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
@@ -526,16 +526,25 @@ try {
         hidden: document.getElementById('fichaLugar').hidden,
         titulo: document.getElementById('fichaTitulo').textContent,
         secciones: document.querySelectorAll('#fichaContenido .ficha-secc').length,
-        filasIoc: document.querySelectorAll('#fichaContenido .ficha-ioc tbody tr').length,
-        tablas: document.querySelectorAll('#fichaContenido table').length,
+        puntos: document.querySelectorAll('#fichaContenido .ficha-top-item').length,
+        lead: document.querySelectorAll('#fichaContenido .ficha-lead').length,
+        lugar: document.querySelectorAll('#fichaContenido .ficha-lugar h4').length,
+        cifras: (function(){
+          var t = [].slice.call(document.querySelectorAll('#fichaContenido .ficha-secc'))
+            .filter(function(s){return !s.classList.contains('ficha-s-fuentes');})
+            .map(function(s){return s.textContent;}).join(' ');
+          return /(ioc|percentil|afinidad|descuento|bono|\\d+[.,]\\d+|\\d+\\/100)/i.test(t);
+        })(),
         botonPdf: !!document.getElementById('btnFichaImprimir'),
         enlace: document.getElementById('btnFichaCompleta').getAttribute('href'),
         rubro: window.GeoFicha.ultima() ? window.GeoFicha.ultima().rubro : null
       })`));
-      check("H2: modal con 8 secciones y 6 rubros desglosados",
-        !f.hidden && f.secciones === 8 && f.filasIoc === 6 && f.tablas >= 3
-        && /Manzana/.test(f.titulo),
-        `secciones=${f.secciones} rubros=${f.filasIoc} tablas=${f.tablas} titulo="${f.titulo}"`);
+      check("H2: modal con informe de negocio (6 secciones y 5 criticos)",
+        !f.hidden && f.secciones === 6 && f.puntos === 5 && f.lead === 1 && f.lugar === 1
+        && !/Manzana/.test(f.titulo) && /·/.test(f.titulo),
+        `secciones=${f.secciones} puntos=${f.puntos} titulo="${f.titulo}"`);
+      check("H2: relato del modal sin indices ni decimales",
+        f.cifras === false, `cifrasEnRelato=${f.cifras}`);
       check("H2: boton PDF y enlace a la ficha completa",
         f.botonPdf && /ficha\.html\?idmanzana=/.test(f.enlace || ""),
         `pdf=${f.botonPdf} enlace=${f.enlace}`);
@@ -689,14 +698,22 @@ try {
   await sleep(1200);
   for (let i = 0; i < 30; i++) {
     const n = await ev(`document.querySelectorAll('#fichaRoot .ficha-secc').length`);
-    if (n >= 8) break;
+    if (n >= 6) break;
     await sleep(200);
   }
   const fPag = JSON.parse(await ev(`JSON.stringify({
     titulo: document.title,
     secciones: document.querySelectorAll('#fichaRoot .ficha-secc').length,
     h1: (document.querySelector('#fichaRoot h1') || {}).textContent || '',
-    filasIoc: document.querySelectorAll('#fichaRoot .ficha-ioc tbody tr').length,
+    puntos: document.querySelectorAll('#fichaRoot .ficha-top-item').length,
+    lead: document.querySelectorAll('#fichaRoot .ficha-lead').length,
+    lugar: document.querySelectorAll('#fichaRoot .ficha-lugar h4').length,
+    cifras: (function(){
+      var t = [].slice.call(document.querySelectorAll('#fichaRoot .ficha-secc'))
+        .filter(function(s){return !s.classList.contains('ficha-s-fuentes');})
+        .map(function(s){return s.textContent;}).join(' ');
+      return /(ioc|percentil|afinidad|descuento|bono|\\d+[.,]\\d+|\\d+\\/100)/i.test(t);
+    })(),
     boton: !!document.getElementById('btnFichaImprimir'),
     procCols: document.querySelectorAll('#fichaRoot .ficha-proc thead th').length,
     procDesborde: (function(){
@@ -706,13 +723,14 @@ try {
     error: !!document.querySelector('#fichaRoot .ficha-error'),
     hoja: [].slice.call(document.styleSheets).some(function(s){return (s.href||'').indexOf('ficha.css')>=0;})
   })`));
-  check("H2: ficha.html renderiza las 8 secciones con el mismo payload",
-    fPag.secciones === 8 && fPag.filasIoc === 6 && !fPag.error
-    && /Manzana/.test(fPag.h1) && /GeoMetropolitano/.test(fPag.titulo),
-    `secciones=${fPag.secciones} rubros=${fPag.filasIoc} h1="${fPag.h1}"`);
+  check("H2: ficha.html informe de negocio (6 secciones, 5 criticos, sin cifras)",
+    fPag.secciones === 6 && fPag.puntos === 5 && fPag.lead === 1 && fPag.lugar === 1
+    && fPag.cifras === false && !fPag.error
+    && /·/.test(fPag.h1) && !/Manzana/.test(fPag.h1) && /GeoMetropolitano/.test(fPag.titulo),
+    `secciones=${fPag.secciones} puntos=${fPag.puntos} cifras=${fPag.cifras} h1="${fPag.h1}"`);
   check("H2: ficha.html lista para imprimir / guardar PDF",
     fPag.boton && fPag.hoja, `boton=${fPag.boton} css=${fPag.hoja}`);
-  check("H2: seccion 8 con 5 columnas y sin desbordar el papel",
+  check("H2: procedencia con 5 columnas y sin desbordar el papel",
     fPag.procCols === 5 && fPag.procDesborde <= 2,
     `columnas=${fPag.procCols} desborde=${fPag.procDesborde}px`);
   const reglasPrint = await ev(`(function(){var n=0;

@@ -67,15 +67,15 @@ php tools/importar.php scoring      # ioc_base 4D + ajuste por rubro (competenci
 php tools/importar.php catalogo     # fuentes + diccionario de datos
 php tools/importar.php auditoria    # 71 comprobaciones, 8 avisos conocidos
 
-node tools/api-check.mjs   # 150 comprobaciones de la API
-node tools/verify.mjs      # 67 comprobaciones de la interfaz
+node tools/api-check.mjs   # 154 comprobaciones de la API
+node tools/verify.mjs      # 68 comprobaciones de la interfaz
 node tools/f7.mjs          # las anteriores + PDF, de punta a punta
 php tools/robustez.php     # sensibilidad de pesos, TOP-N y demanda por rubro (solo lectura)
-node tools/reporte_pdf.mjs 150131001000010 gastronomia ficha.pdf  # PDF A4
+node tools/reporte_pdf.mjs 150131001000010 gastronomia ficha.pdf  # informe A4
 ```
 
 Estado actual: **`f7` → 6/6**, auditoría de BD limpia, 0 fallos en API e
-interfaz, PDF de la ficha generado y validado.
+interfaz, informe PDF interpretativo generado y validado.
 
 ## Fuentes
 
@@ -130,33 +130,45 @@ Validación (datos reales, 92.652 manzanas):
 - La ficha del popup desglosa `descuento competencia` y `bono demanda` para
   que cada recomendación pueda auditarse, no solo mostrarse.
 
-## Ficha del lugar y reporte PDF (H2)
+## Informe interpretativo del lugar (H2)
 
-Toda recomendación puede abrirse y auditarse en una ficha: el botón **«Ver ficha
-completa →»** del popup de una manzana llama a
-`api/?action=ficha&idmanzana=<id>[&secuencia=1][&rubro=gastronomia]`, una sola
-respuesta que reúne localización, población, demanda cautiva, accesibilidad, los
-6 `ioc_<rubro>` desglosados (rivales activos, saturación, descuento y bono),
-entorno competitivo con el radio del rubro, zonificación, comparadores
-(distrito y Lima), procedencia de cada campo y la fórmula aplicada. El rubro es
-el activo en el mapa; sin rubro se usa el índice base y el radio de 400 m.
+La ficha ya no habla en índices: es un informe para decidir. El botón **«Ver
+ficha completa →»** del popup llama a
+`api/?action=ficha&idmanzana=<id>[&secuencia=1][&rubro=gastronomia]` y recibe
+un solo payload con dos capas:
+
+- **Lectura de negocio**: `lugar` (nombre real tomado del padrón MINEDU o de
+  las anclas RENIPRESS/OpenStreetMap), `vial` (vía de referencia),
+  `puntos_criticos` (los mismos cinco del *Top 5* del panel) y `relato`
+  (veredicto, ubicación, cuatro señales, recomendación y riesgos).
+- **Auditoría**: `ficha`, `comparacion`, `entorno`, `procedencia` y `metodo`
+  conservan todos los números, fórmulas y fuentes. No se muestran en el relato
+  principal.
+
+El informe tiene seis secciones: veredicto; dónde está el punto seleccionado;
+por qué conviene o no; qué hacer ahora; puntos críticos del distrito; y
+procedencia de los datos. Las distancias se dicen con palabras («a pocos
+pasos», «a una cuadra») y no hay decimales ni fórmulas en el cuerpo.
 
 La misma respuesta alimenta dos vistas con un único renderizador (`js/ficha.js`):
 
-- `#fichaLugar` en `index.html`: modal con 8 secciones, cerrable con Esc, que
-  enlaza a la ficha autónoma y ofrece **Imprimir / guardar PDF**.
+- `#fichaLugar` en `index.html`: modal de seis secciones, cerrable con Esc, que
+  enlaza al informe autónomo y ofrece **Imprimir / guardar PDF**.
 - `ficha.html?idmanzana=<id>&rubro=<rubro>`: página imprimible con `@media
   print` en A4 (`css/ficha.css`), sin dependencias del mapa.
 - `node tools/reporte_pdf.mjs <id> [rubro] [salida.pdf]`: genera el PDF con
   Chrome headless vía CDP (`Page.printToPDF`), sin librerías externas. La salida
-  de prueba para San Isidro es un PDF 1.4 de **2 páginas A4** (~154 KB) con el
-  desglose y la procedencia; `f7` comprueba su firma `%PDF-` y tamaño.
+  de prueba para San Isidro es un PDF 1.4 de **3 páginas A4** (~131 KB) con las
+  seis secciones, los cinco puntos críticos y la procedencia completa.
 
-Los 8 checks de contrato del endpoint y 9 nuevos checks de interfaz (modal,
-enlace, rubro activo, cierre, página, hoja de impresión y sección 8 sin
-desbordar) están incluidos en los totales de 150 y 67. La tabla de procedencia
-usa `table-layout: fixed` y ajuste de palabras para que las 5 columnas quepan
-en A4; el generador de PDF y `f7` verifican que no se recorte.
+Los 12 checks de contrato del endpoint (incluye relato sin cifras, nombre/vía y
+coincidencia con el *Top 5* del panel) y los 10 checks de interfaz (modal,
+relato sin índices, cinco críticos, enlace, rubro activo, cierre, página, hoja
+de impresión y procedencia sin desbordar) están incluidos en los totales de
+**154 API + 68 interfaz**. La tabla de procedencia usa `table-layout: fixed`,
+anchos 23/37/13/17/10 % y ajuste de palabras para que las 5 columnas quepan en
+A4; `reporte_pdf.mjs` y `f7` verifican que no se recorte y que el relato no
+tenga cifras.
 
 ## Rendimiento
 

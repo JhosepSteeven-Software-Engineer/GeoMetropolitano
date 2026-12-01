@@ -8849,3 +8849,61 @@ ficha necesita su propio endpoint en vez de reensamblar 4 peticiones en el front
 Siguiente: decidir despliegue a Hostinger; solo entonces regenerar
 `db/geometropolitano.sql.gz` (hoy no incluye `minedu_local` ni las columnas
 de demanda). Sin commit/push hasta que se pida expresamente.
+
+---
+
+## H2 · Informe interpretativo para negocios (2026-12-01)
+
+La ficha anterior estaba escrita para quien construyó el modelo: índices,
+percentiles, afinidades y fórmulas. El usuario pidió convertirla en un informe
+que una persona de negocios pueda leer y auditar. Se implementó el plan
+`PLAN_FICHA_NEGOCIO.md`.
+
+### Qué cambió
+
+- **API (`api/index.php`)**: `ficha_manzana()` añade `lugar`, `vial`,
+  `puntos_criticos` y `relato`; conserva intacto el bloque numérico `ficha`,
+  más `comparacion`, `entorno`, `procedencia` y `metodo` para auditoría.
+  Helpers nuevos: `lugar_cercano()` (MINEDU + RENIPRESS/OSM), `via_cercana()`,
+  `motivo_negocio()`, `puntos_criticos()`, `relato_ficha()` y los traductores
+  de nivel/permiso/distancia.
+- **Ranking**: los cinco críticos usan el mismo campo que el panel
+  (`ioc_<rubro>` con rubro activo, `ioc_base` sin rubro) ordenado en servidor.
+  Cada punto lleva nombre real, vía, motivo y etiqueta; el seleccionado se
+  marca si está en la lista.
+- **Relato**: seis secciones (veredicto, ubicación, señales, recomendación,
+  críticos y procedencia), sin índices, decimales ni fórmulas. Las distancias
+  se expresan en palabras; la demanda escolar se explica como población
+  cautiva en horario lectivo, no como residentes.
+- **`js/ficha.js` 2.0.0**: render único para modal y `ficha.html`, sin tabla
+  IOC visible, con badges, tarjetas de señales, ranking numerado y tabla de
+  procedencia en lenguaje corriente.
+- **`css/ficha.css`**: paleta grafito/rojo de GeoMetropolitano, cabecera con
+  degradado, tarjetas y `@media print` A4. La tabla de procedencia mantiene
+  `table-layout: fixed` y anchos 23/37/13/17/10 % para no recortarse.
+
+### Verificación
+
+- `tools/api-check.mjs`: **154 checks, 0 fallos**. Nuevos: relato sin cifras,
+  nombre del lugar y vía, cinco críticos con nombre/ubicación/motivo y
+  coincidencia exacta con el *Top 5* del panel.
+- `tools/verify.mjs`: **68 checks, 0 fallos**. El modal y `ficha.html` deben
+  mostrar 6 secciones, 5 `.ficha-top-item`, un veredicto y ningún decimal en el
+  relato principal.
+- `tools/reporte_pdf.mjs`: exige 6 secciones, 5 puntos y relato sin cifras
+  antes de imprimir; el PDF de muestra queda en **3 páginas A4** (~131 KB).
+- `tools/f7.mjs`: el paso 6 ahora valida con `pdftotext` las seis secciones y
+  la procedencia completa, además de la firma `%PDF-`.
+
+### Resultado
+
+- Ejemplo validado: «Universidad Peruana de Ciencias Aplicadas · San Isidro»,
+  vía «Avenida Salaverry», cinco críticos idénticos al panel:
+  `150131008000010`, `150131009000090`, `150131010000020`,
+  `150131012000380`, `150131004000250`.
+- El punto de muestra queda por debajo del promedio del distrito, con el rubro
+  muy atendido y comercio no permitido; el informe recomienda validar la
+  municipalidad antes de avanzar.
+
+Siguiente: revisión del usuario sobre `PLAN_FICHA_NEGOCIO.md` y el PDF de
+ejemplo. El rediseño queda versionado y desplegado en el repositorio público.

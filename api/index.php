@@ -496,6 +496,428 @@ function manzana_de_punto(mysqli $d, float $lng, float $lat): ?array
             'ubigeo' => (string)$row[2], 'estrato' => (int)$row[3]];
 }
 
+/* =========================================================================
+   Lectura de negocio de la ficha (H2, rediseño interpretativo)
+   -------------------------------------------------------------------------
+   Los numeros siguen disponibles en `ficha`, `entorno` y `comparacion` para
+   auditoria; estas funciones los convierten en frases para una persona de
+   negocios. Nada de lo que se muestra en el relato principal usa decimales.
+   ========================================================================= */
+
+const NOMBRES_RUBROS_FICHA = [
+    'cuidado' => 'Cuidado personal', 'gastronomia' => 'Gastronomía',
+    'alimentos' => 'Alimentos', 'salud' => 'Salud',
+    'financiero' => 'Financiero', 'automotriz' => 'Automotriz',
+];
+
+function nombre_rubro_ficha(string $r): string
+{
+    return NOMBRES_RUBROS_FICHA[$r] ?? ucfirst($r);
+}
+
+/** Distancias en palabras: el usuario no necesita metros con decimales. */
+function texto_cercania(float $m): string
+{
+    if ($m < 90) return 'a pocos pasos';
+    if ($m < 200) return 'a una cuadra';
+    if ($m < 400) return 'a dos cuadras';
+    if ($m < 700) return 'a varias cuadras';
+    return 'en el entorno cercano';
+}
+
+function nivel_ioc(float $v): string
+{
+    if ($v >= 70) return 'muy favorable';
+    if ($v >= 55) return 'favorable';
+    if ($v >= 40) return 'equilibrada';
+    if ($v >= 25) return 'con cautela';
+    return 'poco favorable';
+}
+
+function nivel_demanda(float $v): string
+{
+    if ($v >= 70) return 'demanda escolar alta';
+    if ($v >= 45) return 'demanda escolar moderada';
+    if ($v > 0) return 'demanda escolar baja';
+    return 'sin demanda escolar medida';
+}
+
+function nivel_acceso(float $v): string
+{
+    if ($v >= 70) return 'bien conectado';
+    if ($v >= 45) return 'entorno con servicios';
+    if ($v > 0) return 'pocas referencias cercanas';
+    return 'sin referencias de acceso medidas';
+}
+
+function nivel_competencia(float $sat): string
+{
+    if ($sat >= 0.70) return 'rubro muy atendido';
+    if ($sat >= 0.35) return 'oferta moderada';
+    return 'poca competencia';
+}
+
+function permiso_txt($n): string
+{
+    if ((int)$n === 2) return 'comercio permitido';
+    if ((int)$n === 1) return 'comercio condicionado';
+    if ((int)$n === 0) return 'comercio no permitido';
+    return 'sin zonificación declarada';
+}
+
+/** Convierte el tipo tecnico del ancla en una palabra de uso corriente. */
+function tipo_lugar_txt(string $tipo, ?string $subtipo = null): string
+{
+    $s = mb_strtolower((string)$subtipo, 'UTF-8');
+    if ($tipo === 'salud') return 'centro de salud';
+    if ($tipo === 'transporte') return 'paradero o punto de transporte';
+    if ($tipo === 'servicios') {
+        if (str_contains($s, 'park')) return 'parque';
+        if (str_contains($s, 'garden')) return 'área verde';
+        return 'servicio cercano';
+    }
+    if ($tipo === 'ocio') return 'lugar de esparcimiento';
+    if ($tipo === 'deporte') return 'espacio deportivo';
+    if ($tipo === 'turismo') return 'atractivo turístico';
+    if ($tipo === 'educacion') {
+        if (str_contains($s, 'university') || str_contains($s, 'universidad')) return 'universidad';
+        if (str_contains($s, 'kindergarten') || str_contains($s, 'inicial')) return 'centro de educación inicial';
+        return 'colegio';
+    }
+    return 'lugar de referencia';
+}
+
+function titulo_via_txt(string $nombre): string
+{
+    // Algunos tramos del SVM traen varias avenidas en un solo nombre; para
+    // ubicar el punto basta con la primera referencia.
+    $nombre = trim(explode(' - ', trim($nombre))[0]);
+    return function_exists('mb_convert_case')
+        ? mb_convert_case(mb_strtolower($nombre, 'UTF-8'), MB_CASE_TITLE, 'UTF-8')
+        : ucwords(strtolower($nombre));
+}
+
+/**
+ * Lugar con nombre mas cercano al centroide. Une el padron educativo MINEDU
+ * con el catalogo de anclas (RENIPRESS + OpenStreetMap) para no inventar un
+ * nombre: si no hay nada con nombre cerca, devuelve un arreglo vacio.
+ */
+function lugar_cercano(mysqli $d, float $lng, float $lat): array
+{
+    $wkt  = sprintf('POINT(%.7f %.7f)', $lng, $lat);
+    $caja = caja_wkt($lng, $lat, 700);
+    $sql = "SELECT origen, nombre, tipo, subtipo, direccion, fuente, metro FROM (
+              SELECT 'ancla' AS origen, a.nombre, a.tipo, a.subtipo, NULL AS direccion,
+                     CASE WHEN a.tipo = 'salud' THEN 'RENIPRESS' ELSE 'OpenStreetMap' END AS fuente,
+                     ST_Distance_Sphere(a.geom, ST_GeomFromText(?)) AS metro
+                FROM ancla a
+               WHERE a.nombre IS NOT NULL AND a.nombre <> ''
+                 AND (a.estado IS NULL OR a.estado = 'ACTIVO')
+                 AND MBRIntersects(a.geom, ST_GeomFromText(?))
+              UNION ALL
+              SELECT 'minedu_local' AS origen, m.nombre, 'educacion' AS tipo, m.niveles AS subtipo,
+                     m.direccion, 'MINEDU / ESCALE' AS fuente,
+                     ST_Distance_Sphere(m.geom, ST_GeomFromText(?)) AS metro
+                FROM minedu_local m
+               WHERE m.nombre IS NOT NULL AND m.nombre <> ''
+                 AND MBRIntersects(m.geom, ST_GeomFromText(?))
+            ) q ORDER BY metro ASC LIMIT 1";
+    $st = $d->prepare($sql);
+    if (!$st) {
+        return ['nombre' => '', 'tipo' => '', 'origen' => '', 'fuente' => '',
+                'direccion' => '', 'distancia_m' => null, 'distancia_txt' => ''];
+    }
+    $st->bind_param('ssss', $wkt, $caja, $wkt, $caja);
+    $st->execute();
+    $r = $st->get_result()->fetch_assoc();
+    $st->close();
+    if (!$r) {
+        return ['nombre' => '', 'tipo' => '', 'origen' => '', 'fuente' => '',
+                'direccion' => '', 'distancia_m' => null, 'distancia_txt' => ''];
+    }
+    $m = (float)$r['metro'];
+    return [
+        'nombre' => trim((string)$r['nombre']),
+        'tipo' => tipo_lugar_txt((string)$r['tipo'], $r['subtipo'] ?: null),
+        'origen' => (string)$r['origen'],
+        'fuente' => (string)$r['fuente'],
+        'direccion' => trim((string)($r['direccion'] ?? '')),
+        'distancia_m' => (int)round($m),
+        'distancia_txt' => texto_cercania($m),
+    ];
+}
+
+/** Via nombrada mas cercana: da la frase «junto a Avenida ...». */
+function via_cercana(mysqli $d, float $lng, float $lat): array
+{
+    $wkt  = sprintf('POINT(%.7f %.7f)', $lng, $lat);
+    $caja = caja_wkt($lng, $lat, 300);
+    $sql = "SELECT nombre, tipo, ST_Distance(geom, ST_GeomFromText(?)) * 111000 AS metro
+              FROM via
+             WHERE nombre IS NOT NULL AND nombre <> ''
+               AND MBRIntersects(geom, ST_GeomFromText(?))
+             ORDER BY metro ASC LIMIT 1";
+    $st = $d->prepare($sql);
+    if (!$st) {
+        return ['nombre' => '', 'distancia_txt' => '', 'fuente' => 'Base vial metropolitana'];
+    }
+    $st->bind_param('ss', $wkt, $caja);
+    $st->execute();
+    $r = $st->get_result()->fetch_assoc();
+    $st->close();
+    if (!$r) {
+        return ['nombre' => '', 'distancia_txt' => '', 'fuente' => 'Base vial metropolitana'];
+    }
+    $nombre = titulo_via_txt((string)$r['nombre']);
+    $tipo = strtoupper(trim((string)($r['tipo'] ?? '')));
+    $prefijo = '';
+    if ($tipo === 'AVENIDA' || str_starts_with($tipo, 'AV')) $prefijo = 'Avenida ';
+    elseif ($tipo === 'CALLE') $prefijo = 'Calle ';
+    elseif ($tipo === 'PLAZA') $prefijo = 'Plaza ';
+    elseif ($tipo === 'PASAJE') $prefijo = 'Pasaje ';
+    return [
+        'nombre' => $prefijo . $nombre,
+        'distancia_txt' => texto_cercania((float)$r['metro']),
+        'fuente' => 'Sistema Vial Metropolitano / OpenStreetMap',
+    ];
+}
+
+/** Motivo en lenguaje de negocio a partir de las señales del punto. */
+function motivo_negocio(array $x, string $rubro): array
+{
+    // Se eligen como maximo DOS senales, las mas fuertes. Así cada punto del
+    // ranking se lee rapido y no todos repiten la misma lista de factores.
+    $candidatos = [];
+    $dem = (float)($x['dem'] ?? 0);
+    $acc = (float)($x['acc'] ?? 0);
+    $sat = (float)($x['sat'] ?? 0);
+    $permiso = (int)($x['uso_comercio'] ?? -1);
+
+    if ($permiso === 0) {
+        $candidatos[] = [130, 'la zonificación no facilita comercio', 'Revisar permiso'];
+    } elseif ($permiso === 1) {
+        $candidatos[] = [40, 'el comercio depende de condiciones municipales', 'Revisar permiso'];
+    } elseif ($permiso === 2) {
+        $candidatos[] = [20, 'la zonificación permite comercio', 'Permiso listo'];
+    }
+    if ($sat >= 0.70) {
+        $candidatos[] = [120, 'el rubro ya está muy atendido', 'Rubro atendido'];
+    } elseif ($sat <= 0.20) {
+        $candidatos[] = [100, 'hay poca oferta del rubro compitiendo', 'Poca competencia'];
+    }
+    if ($dem >= 70) {
+        $candidatos[] = [90, 'hay movimiento escolar en horario lectivo', 'Demanda escolar'];
+    } elseif ($dem >= 45) {
+        $candidatos[] = [55, 'hay algo de movimiento escolar', 'Demanda escolar'];
+    }
+    if ($acc >= 70) {
+        $candidatos[] = [75, 'el entorno reúne servicios y vías de fácil llegada', 'Bien conectado'];
+    } elseif ($acc > 0 && $acc < 35) {
+        $candidatos[] = [45, 'hay pocas referencias de servicios cerca', 'Pocos servicios'];
+    }
+    if (!$candidatos) {
+        $candidatos[] = [10, 'muestra señales parecidas al resto del distrito', 'Zona equilibrada'];
+    }
+    usort($candidatos, static function ($a, $b) { return $b[0] <=> $a[0]; });
+    $elegidos = array_slice($candidatos, 0, 2);
+    $textos = array_map(static function ($c) { return $c[1]; }, $elegidos);
+    return [
+        'etiqueta' => $elegidos[0][2],
+        'texto' => 'Destaca porque ' . implode(' y ', $textos) . '.',
+    ];
+}
+
+/**
+ * Los cinco puntos que ya muestra el panel (Top 5), con nombre y motivo.
+ * Usa el MISMO campo de orden que el mapa: ioc_<rubro> o ioc_base.
+ */
+function puntos_criticos(mysqli $d, string $ubigeo, string $rubro,
+                         string $idmanzana, int $secuencia): array
+{
+    $conRubro = $rubro !== '' && in_array($rubro, RUBROS_FICHA, true);
+    $campo = $conRubro ? "s.ioc_{$rubro}" : 's.ioc_base';
+    $sat   = $conRubro ? "s.sat_{$rubro}" : '0';
+    $comp  = $conRubro ? "s.comp_{$rubro}" : '0';
+    $sql = "SELECT m.idmanzana, m.secuencia, m.distrito,
+                   ST_X(ST_Centroid(m.geom)) AS lng, ST_Y(ST_Centroid(m.geom)) AS lat,
+                   s.ioc_base, s.acc, s.dem, {$campo} AS valor,
+                   {$sat} AS sat, {$comp} AS comp,
+                   i.alumnos_radio, i.n_ancla_radio, i.uso_comercio
+              FROM manzana m
+              JOIN manzana_score s ON s.manzana_id = m.id
+              LEFT JOIN manzana_indicador i ON i.manzana_id = m.id
+             WHERE m.ubigeo = ? AND {$campo} IS NOT NULL
+             ORDER BY {$campo} DESC, m.idmanzana ASC
+             LIMIT 5";
+    $st = $d->prepare($sql);
+    if (!$st) {
+        return [];
+    }
+    $st->bind_param('s', $ubigeo);
+    $st->execute();
+    $filas = $st->get_result()->fetch_all(MYSQLI_ASSOC);
+    $st->close();
+
+    $orden = ['primero', 'segundo', 'tercero', 'cuarto', 'quinto'];
+    $salida = [];
+    foreach ($filas as $i => $p) {
+        $lng = (float)$p['lng'];
+        $lat = (float)$p['lat'];
+        $lugar = lugar_cercano($d, $lng, $lat);
+        $via = via_cercana($d, $lng, $lat);
+        $motivo = motivo_negocio($p, $rubro);
+        $nombre = $lugar['nombre'] !== '' ? $lugar['nombre']
+                : ($via['nombre'] !== '' ? $via['nombre'] : 'Manzana ' . $p['idmanzana']);
+        $ubicacion = $via['nombre'] !== ''
+            ? 'junto a ' . $via['nombre'] . ' (' . $via['distancia_txt'] . ')'
+            : 'en ' . $p['distrito'];
+        $salida[] = [
+            'puesto' => $i + 1,
+            'orden' => $orden[$i] ?? ('puesto ' . ($i + 1)),
+            'idmanzana' => (string)$p['idmanzana'],
+            'secuencia' => (int)$p['secuencia'],
+            'distrito' => (string)$p['distrito'],
+            'nombre' => $nombre,
+            'tipo' => $lugar['tipo'],
+            'ubicacion' => $ubicacion,
+            'referencia' => $lugar['nombre'] !== ''
+                ? $lugar['nombre'] . ' ' . $lugar['distancia_txt'] : '',
+            'porque' => $lugar['nombre'] !== ''
+                ? 'Cerca de ' . $lugar['nombre'] . ', ' . lcfirst($motivo['texto'])
+                : $motivo['texto'],
+            'etiqueta' => $motivo['etiqueta'],
+            'seleccionada' => (string)$p['idmanzana'] === $idmanzana
+                              && (int)$p['secuencia'] === $secuencia,
+        ];
+    }
+    return $salida;
+}
+
+/**
+ * Relato principal: veredicto, ubicación, señales, recomendación y riesgos.
+ * Solo palabras; las cifras quedan en las claves numéricas del payload.
+ */
+function relato_ficha(array $f, array $desglose, string $rubro, array $lugar,
+                      array $via, array $criticos, array $comparacion): array
+{
+    $conRubro = $rubro !== '' && isset($desglose[$rubro]);
+    $rubroTxt = $conRubro ? nombre_rubro_ficha($rubro) : 'oportunidad comercial';
+    $ioc = $conRubro ? (float)$desglose[$rubro]['ioc'] : (float)($f['ioc']['base'] ?? 0);
+    $dem = (float)($f['ioc']['dem'] ?? 0);
+    $acc = (float)($f['ioc']['acc'] ?? 0);
+    $sat = $conRubro ? (float)$desglose[$rubro]['saturacion'] : 0.0;
+    $permiso = $f['uso']['comercio_nivel'] ?? null;
+
+    $titulo = ($lugar['nombre'] !== '' ? $lugar['nombre'] : ($via['nombre'] !== '' ? $via['nombre'] : $f['distrito']))
+        . ' · ' . $f['distrito'];
+    $veredicto = 'Este punto ofrece una oportunidad ' . nivel_ioc($ioc) . ' para '
+        . $rubroTxt . ' en ' . $f['distrito'] . '. ';
+    if ($sat >= 0.70) {
+        $veredicto .= 'El rubro ya tiene mucha oferta en la manzana: conviene entrar solo con una propuesta distinta.';
+    } elseif ($dem >= 70) {
+        $veredicto .= 'El atractivo principal está en el movimiento escolar cercano durante el horario lectivo.';
+    } elseif ($acc >= 70) {
+        $veredicto .= 'El atractivo principal está en la buena conexión con servicios y vías cercanas.';
+    } else {
+        $veredicto .= 'No muestra una señal dominante:comparelo con los puntos críticos antes de decidir.';
+    }
+    if ((int)$permiso === 0) {
+        $veredicto .= ' La zonificación actual no facilita comercio en este punto.';
+    }
+
+    $ubicacion = 'Está en el distrito de ' . $f['distrito'] . '. ';
+    if ($via['nombre'] !== '') {
+        $ubicacion .= 'La vía de referencia es ' . $via['nombre'] . ', ' . $via['distancia_txt'] . '. ';
+    }
+    if ($lugar['nombre'] !== '') {
+        $ubicacion .= 'El lugar con nombre más cercano es ' . $lugar['nombre']
+            . ' (' . $lugar['tipo'] . '), ' . $lugar['distancia_txt'] . '. ';
+    }
+    $pip = (int)($f['pip'] ?? 1);
+    if ($pip === 2) $ubicacion .= 'El punto queda en el límite del distrito.';
+    elseif ($pip === 3) $ubicacion .= 'El centroide cae en otro distrito, aunque la fuente lo declaró aquí.';
+    elseif ($pip === 4) $ubicacion .= 'El centroide queda fuera del área metropolitana declarada.';
+    $ubicacion = rtrim($ubicacion);
+
+    $porTipo = $f['accesibilidad']['por_tipo'] ?? [];
+    $servicios = [];
+    foreach (['salud' => 'salud', 'educacion' => 'educación', 'transporte' => 'transporte',
+              'servicios' => 'servicios', 'ocio' => 'esparcimiento'] as $k => $txt) {
+        if ((int)($porTipo[$k] ?? 0) > 0) $servicios[] = $txt;
+    }
+    $textoAcc = $servicios
+        ? 'Cerca hay referencias de ' . implode(', ', $servicios) . '. Es una señal de llegada y permanencia, no de ventas garantizadas.'
+        : 'No hay referencias de servicios destacadas en el entorno inmediato; valide la visibilidad en una visita al punto.';
+
+    $textoDem = (int)($f['demanda']['alumnos'] ?? 0) > 0
+        ? 'Hay colegios con alumnos y docentes en el entorno cercano. Es población cautiva en horario escolar: sirve para entender el movimiento de ese momento, no para estimar residentes.'
+        : 'No hay una masa escolar cercana destacable. La demanda debería venir de otras fuentes que este modelo no mide.';
+
+    $textoComp = $sat >= 0.70
+        ? 'La oferta del rubro ya es abundante en la manzana. El riesgo es llegar sin diferenciación.'
+        : ($sat <= 0.20
+            ? 'Hay poca oferta activa del rubro en la manzana. Es una ventana para probar el concepto antes de que se llene.'
+            : 'La oferta del rubro es moderada. Hay espacio, pero la propuesta debe tener un motivo claro para ser elegida.');
+
+    $zona = trim((string)($f['uso']['zona'] ?? ''));
+    $textoPermiso = $zona !== ''
+        ? 'La zonificación declara «' . $zona . '». ' . ucfirst(permiso_txt($permiso)) . '.'
+        : 'No hay zonificación declarada para esta manzana; confirme el uso con la municipalidad.';
+
+    if ((int)$permiso === 0) {
+        $recomendacion = 'Primero confirme con la municipalidad si el giro puede instalarse. Sin ese visto, descarte el punto para este rubro.';
+    } elseif ($sat >= 0.70) {
+        $recomendacion = 'Solo avance con una propuesta claramente distinta y haga una prueba breve antes de comprometer un local.';
+    } elseif ($dem >= 70 && $acc >= 70) {
+        $recomendacion = 'Priorice este punto para una prueba piloto en horario de entrada y salida escolar; es donde la señal es más clara.';
+    } else {
+        $recomendacion = 'Úselo como segunda opción: compárelo con los cinco puntos críticos del distrito antes de fijar un local.';
+    }
+
+    $riesgos = [];
+    if ($sat >= 0.70) $riesgos[] = 'Ya hay competencia activa: llegar tarde o sin diferenciación es el principal riesgo.';
+    if ((int)$permiso !== 2) $riesgos[] = 'El uso comercial puede exigir revisión municipal antes de firmar.';
+    if ($dem < 45) $riesgos[] = 'La demanda escolar no acompaña: no la reemplace por supuestos de tránsito.';
+    if ($acc < 45) $riesgos[] = 'La zona tiene menos referencias de servicios: valide visibilidad y acceso desde la vía.';
+    $riesgos[] = 'Los precios y alquileres disponibles son demostrativos; no fijan el costo real del local.';
+
+    $promedio = (float)($comparacion['ioc_r'] ?? 0);
+    if ($conRubro && $promedio > 0) {
+        $posicion = $ioc >= $promedio ? 'por encima' : 'por debajo';
+        $comparacion = 'Frente al promedio del distrito, este punto queda ' . $posicion . ' para ' . $rubroTxt . '.';
+    } else {
+        $comparacion = 'El índice general de este punto se compara con el resto de manzanas del distrito, no con un rubro específico.';
+    }
+
+    $enRanking = null;
+    foreach ($criticos as $p) {
+        if (!empty($p['seleccionada'])) { $enRanking = $p['orden']; break; }
+    }
+    $rankingTxt = $enRanking !== null
+        ? 'El punto seleccionado aparece ' . $enRanking . ' en la lista de críticos del distrito.'
+        : 'El punto seleccionado no está entre los cinco críticos del distrito; puede servir como alternativa.';
+
+    return [
+        'titulo' => $titulo,
+        'veredicto' => $veredicto,
+        'nivel' => nivel_ioc($ioc),
+        'ubicacion' => $ubicacion,
+        'ranking_txt' => $rankingTxt,
+        'senales' => [
+            ['titulo' => 'Demanda escolar', 'nivel' => nivel_demanda($dem), 'texto' => $textoDem],
+            ['titulo' => 'Accesibilidad', 'nivel' => nivel_acceso($acc), 'texto' => $textoAcc],
+            ['titulo' => 'Competencia', 'nivel' => nivel_competencia($sat), 'texto' => $textoComp],
+            ['titulo' => 'Permisos', 'nivel' => permiso_txt($permiso), 'texto' => $textoPermiso],
+        ],
+        'recomendacion' => $recomendacion,
+        'riesgos' => $riesgos,
+        'comparacion' => $comparacion,
+        'fuentes' => 'Los nombres de referencia vienen del padrón educativo del MINEDU y del catálogo de servicios '
+            . '(RENIPRESS y OpenStreetMap); las calles, de la base vial metropolitana. Las señales usan datos del '
+            . 'INEI, MINEDU, OGIT y el registro comercial de la aplicación.',
+    ];
+}
+
 /**
  * Ficha de una manzana en una sola respuesta: F2 (localizacion), F3 (insumos),
  * 4a/4c (accesibilidad y demanda), F4 (ioc desglosado por rubro), G4 (entorno
@@ -603,49 +1025,64 @@ function ficha_manzana(string $idmanzana, string $secuencia, string $rubro): arr
              OR (d.tabla = 'manzana_score' AND d.columna = 'ioc_base')"
     )->fetch_all(MYSQLI_ASSOC);
 
+    // Bloque numerico original: se conserva intacto para auditoria. El relato
+    // que ve el usuario se construye aparte, sin exponer estas cifras.
+    $datosFicha = [
+        'ubigeo' => $f['ubigeo'], 'ubigeo_geom' => $f['ubigeo_geom'],
+        'distrito' => $f['distrito'], 'estrato' => $f['estrato'],
+        'confianza' => $f['confianza'], 'pip' => $f['pip'],
+        'centro' => ['lng' => $f['lng'], 'lat' => $f['lat']],
+        'poblacion' => $f['n_pob'], 'hogares' => $f['n_hogar'],
+        'viviendas' => $f['viviendas'], 'area_km2' => $f['area_km2'],
+        'pob_densidad_km2' => $f['pob_densidad_km2'],
+        'idx_calidad_vivienda' => $f['idx_calidad_vivienda'],
+        'n_locales' => $f['n_locales'], 'locales_por_km2' => $f['locales_por_km2'],
+        'locales_por_1000hab' => $f['locales_por_1000hab'],
+        'uso' => [
+            'tipo' => $f['uso'], 'zona' => $f['uso_zona'],
+            'comercio_nivel' => $f['uso_comercio'],
+            'comercio_txt' => $f['uso_comercio'] === null ? 'sin zonificación'
+                : ($f['uso_comercio'] == 2 ? 'permitido pleno'
+                    : ($f['uso_comercio'] == 1 ? 'permitido condicionado' : 'no permitido')),
+        ],
+        'demanda' => [
+            'locales' => $f['n_educ_radio'], 'alumnos' => $f['alumnos_radio'],
+            'docentes' => $f['docentes_radio'], 'percentil' => $f['demanda'],
+        ],
+        'accesibilidad' => [
+            'anclas_radio' => $f['n_ancla_radio'], 'percentil' => $f['accesibilidad'],
+            'por_tipo' => [
+                'salud' => $f['n_salud'], 'educacion' => $f['n_educacion'],
+                'transporte' => $f['n_transporte'], 'servicios' => $f['n_servicios'],
+                'ocio' => $f['n_ocio'], 'deporte' => $f['n_deporte'],
+                'turismo' => $f['n_turismo'],
+            ],
+        ],
+        'ioc' => [
+            'base' => $f['ioc_base'], 'acc' => $f['acc'], 'dem' => $f['dem'],
+            'por_rubro' => $desglose,
+        ],
+    ];
+
+    $lugar = lugar_cercano($d, (float)$f['lng'], (float)$f['lat']);
+    $via = via_cercana($d, (float)$f['lng'], (float)$f['lat']);
+    $criticos = puntos_criticos($d, (string)$f['ubigeo'], $rubro, $idmanzana, $sec);
+    $promedioDistrito = $promedio((string)$f['ubigeo']);
+    $relato = relato_ficha($datosFicha, $desglose, $rubro, $lugar, $via,
+                           $criticos, $promedioDistrito);
+
     return [
         'ok' => true,
         'idmanzana' => $f['idmanzana'],
         'secuencia' => $f['secuencia'],
         'rubro' => $rubro !== '' ? $rubro : null,
-        'ficha' => [
-            'ubigeo' => $f['ubigeo'], 'ubigeo_geom' => $f['ubigeo_geom'],
-            'distrito' => $f['distrito'], 'estrato' => $f['estrato'],
-            'confianza' => $f['confianza'], 'pip' => $f['pip'],
-            'centro' => ['lng' => $f['lng'], 'lat' => $f['lat']],
-            'poblacion' => $f['n_pob'], 'hogares' => $f['n_hogar'],
-            'viviendas' => $f['viviendas'], 'area_km2' => $f['area_km2'],
-            'pob_densidad_km2' => $f['pob_densidad_km2'],
-            'idx_calidad_vivienda' => $f['idx_calidad_vivienda'],
-            'n_locales' => $f['n_locales'], 'locales_por_km2' => $f['locales_por_km2'],
-            'locales_por_1000hab' => $f['locales_por_1000hab'],
-            'uso' => [
-                'tipo' => $f['uso'], 'zona' => $f['uso_zona'],
-                'comercio_nivel' => $f['uso_comercio'],
-                'comercio_txt' => $f['uso_comercio'] === null ? 'sin zonificación'
-                    : ($f['uso_comercio'] == 2 ? 'permitido pleno'
-                        : ($f['uso_comercio'] == 1 ? 'permitido condicionado' : 'no permitido')),
-            ],
-            'demanda' => [
-                'locales' => $f['n_educ_radio'], 'alumnos' => $f['alumnos_radio'],
-                'docentes' => $f['docentes_radio'], 'percentil' => $f['demanda'],
-            ],
-            'accesibilidad' => [
-                'anclas_radio' => $f['n_ancla_radio'], 'percentil' => $f['accesibilidad'],
-                'por_tipo' => [
-                    'salud' => $f['n_salud'], 'educacion' => $f['n_educacion'],
-                    'transporte' => $f['n_transporte'], 'servicios' => $f['n_servicios'],
-                    'ocio' => $f['n_ocio'], 'deporte' => $f['n_deporte'],
-                    'turismo' => $f['n_turismo'],
-                ],
-            ],
-            'ioc' => [
-                'base' => $f['ioc_base'], 'acc' => $f['acc'], 'dem' => $f['dem'],
-                'por_rubro' => $desglose,
-            ],
-        ],
+        'ficha' => $datosFicha,
+        'lugar' => $lugar,
+        'vial' => $via,
+        'puntos_criticos' => $criticos,
+        'relato' => $relato,
         'comparacion' => [
-            'distrito' => $promedio((string)$f['ubigeo']),
+            'distrito' => $promedioDistrito,
             'lima' => $promedio(null),
         ],
         'entorno' => saturacion_manzana($idmanzana, $secuencia, $rubro),
@@ -657,6 +1094,8 @@ function ficha_manzana(string $idmanzana, string $secuencia, string $rubro): arr
             'demanda = alumnos de colegios MINEDU a <=300 m, percentil 0..100 (poblacion cautiva en horario escolar)',
             'accesibilidad = anclas activas a <=500 m, percentil 0..100',
             'entorno = manzanas y competidores activos dentro del radio por rubro (400 m sin rubro)',
+            'nombres de referencia = locales MINEDU/ESCALE + anclas RENIPRESS/OpenStreetMap; '
+                . 'vias = base vial metropolitana; ranking = mismo campo del panel Top 5',
         ],
     ];
 }

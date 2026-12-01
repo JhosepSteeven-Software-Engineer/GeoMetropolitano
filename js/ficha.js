@@ -1,9 +1,11 @@
 /* =========================================================
-   GeoMetropolitano · Ficha del lugar (H2)
+   GeoMetropolitano · Informe interpretativo del lugar (H2)
    ---------------------------------------------------------
    Un unico payload de `api/?action=ficha` alimenta el modal del mapa
-   y la pagina imprimible `ficha.html`. El mismo HTML se usa para
-   "Imprimir / guardar PDF" (css/ficha.css trae @media print).
+   y la pagina imprimible `ficha.html`. La API entrega las cifras para
+   auditoria, pero este render solo muestra la lectura de negocio:
+   nombre del lugar, donde esta, por que conviene y los 5 puntos
+   criticos del distrito. Sin indices, decimales ni formulas.
    ========================================================= */
 (function (global) {
   "use strict";
@@ -11,167 +13,146 @@
   var C = global.GEOMETRO_CONFIG || {};
   var ULTIMA = null;
 
+  var RUBROS = {
+    cuidado: "Cuidado personal", gastronomia: "Gastronomía",
+    alimentos: "Alimentos", salud: "Salud",
+    financiero: "Financiero", automotriz: "Automotriz"
+  };
+
+  /* Las siete filas de procedencia se escriben en lenguaje corriente.
+     Las claves tecnicas se conservan para que la auditoria sepa que campo
+     origino cada frase; las formulas siguen vivas en `action=ficha`. */
+  var PROCEDENCIA_AMABLE = {
+    "manzana.estrato": "Nivel socioeconómico de la manzana, según la clasificación oficial",
+    "manzana.n_pob": "Población censal de la manzana",
+    "manzana.pip": "Coincidencia entre el distrito declarado y el distrito real de la geometría",
+    "manzana_indicador.accesibilidad": "Qué tantos servicios y vías hay cerca del punto",
+    "manzana_indicador.alumnos_radio": "Alumnos de colegios cercanos en horario escolar",
+    "manzana_indicador.uso_zona": "Zonificación oficial vigente",
+    "manzana_score.ioc_base": "Valor general calculado por la aplicación a partir de mercado, nivel socioeconómico, entorno y accesibilidad"
+  };
+
   function esc(v) {
     return String(v === null || v === undefined ? "" : v)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;")
       .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
-  function fmt(v, dec) {
-    if (v === null || v === undefined || v === "" || !isFinite(Number(v))) return "—";
-    var d = dec || 0;
-    return Number(v).toLocaleString("es-PE", {
-      minimumFractionDigits: d, maximumFractionDigits: d,
-    });
-  }
-  function fila(k, v) {
-    return '<div class="ficha-kv"><span>' + esc(k) + "</span><b>" + esc(v) + "</b></div>";
-  }
+
   function tabla(cols, rows, cls) {
     var h = '<table class="ficha-tabla' + (cls ? " " + cls : "") + '"><thead><tr>';
     cols.forEach(function (c) { h += "<th>" + esc(c) + "</th>"; });
     h += "</tr></thead><tbody>";
     rows.forEach(function (r) {
-      h += "<tr" + (r.cls ? ' class="' + esc(r.cls) + '"' : "") + ">";
+      h += "<tr>";
       r.c.forEach(function (v) { h += "<td>" + esc(v) + "</td>"; });
       h += "</tr>";
     });
     return h + "</tbody></table>";
   }
-  function seccion(n, titulo, cuerpo) {
-    return '<section class="ficha-secc"><h3><em>' + n + "</em> " + esc(titulo) +
-      "</h3>" + cuerpo + "</section>";
+
+  function seccion(n, titulo, cuerpo, cls) {
+    return '<section class="ficha-secc' + (cls ? " " + cls : "") + '"><h3><em>' +
+      n + "</em> " + esc(titulo) + "</h3>" + cuerpo + "</section>";
+  }
+
+  function rubroNombre(r) { return RUBROS[r] || (r ? r : "lectura general"); }
+
+  /** Texto corto del encabezado, compartido por modal y pagina imprimible. */
+  function encabezado(d) {
+    var r = d.relato || {};
+    var v = d.vial || {};
+    return {
+      titulo: r.titulo || ("Manzana " + d.idmanzana),
+      sub: (d.ficha && d.ficha.distrito ? d.ficha.distrito : "Lima Metropolitana") +
+        (v.nombre ? " · junto a " + v.nombre : "") +
+        (d.rubro ? " · " + rubroNombre(d.rubro) : " · lectura general")
+    };
   }
 
   /** Render puro: devuelve HTML, sin depender de donde se monte. */
   function render(d) {
-    var f = d.ficha || {};
-    var ioc = f.ioc || {};
-    var dem = f.demanda || {};
-    var acc = f.accesibilidad || {};
-    var uso = f.uso || {};
-    var ent = d.entorno || {};
-    var ratio = ent.ratio || {};
-    var comp = ent.competencia || {};
-    var entorno = ent.entorno || {};
-    var cmp = d.comparacion || {};
+    var r = d.relato || {};
+    var crit = d.puntos_criticos || [];
     var h = "";
 
-    h += '<div class="ficha-resumen">' +
-      '<div class="ficha-go"><span>Oportunidad ' + esc(d.rubro || "base") +
-        '</span><b>' + fmt(d.rubro && ioc.por_rubro[d.rubro]
-          ? ioc.por_rubro[d.rubro].ioc : ioc.base, 1) + '<small>/100</small></b></div>' +
-      '<div><span>Indice base</span><b>' + fmt(ioc.base, 1) + "</b></div>" +
-      '<div><span>Demanda cautiva</span><b>' + fmt(dem.percentil, 1) + "</b></div>" +
-      '<div><span>Accesibilidad</span><b>' + fmt(acc.percentil, 1) + "</b></div>" +
-      "</div>";
+    /* 1 · Veredicto */
+    h += seccion("1", "Veredicto",
+      '<div class="ficha-vered">' +
+        '<span class="ficha-badge">' + esc(r.nivel || "sin lectura") + "</span>" +
+        '<p class="ficha-lead">' + esc(r.veredicto || "") + "</p>" +
+        '<p class="ficha-compara">' + esc(r.comparacion || "") + "</p>" +
+      "</div>", "ficha-s-vered");
 
-    h += seccion("1", "Localización y población",
-      '<div class="ficha-cols">' +
-      fila("Distrito", f.distrito || "—") +
-      fila("Ubigeo declarado / real", (f.ubigeo || "—") + " / " + (f.ubigeo_geom || "—")) +
-      fila("Estrato", f.estrato ? "E" + f.estrato : "—") +
-      fila("Centroide", f.centro ? fmt(f.centro.lat, 5) + ", " + fmt(f.centro.lng, 5) : "—") +
-      fila("Área", fmt(f.area_km2, 4) + " km²") +
-      fila("Población (CPV 2017)", fmt(f.poblacion)) +
-      fila("Hogares", fmt(f.hogares)) +
-      fila("Viviendas", fmt(f.viviendas)) +
-      fila("Densidad", fmt(f.pob_densidad_km2) + " hab/km²") +
-      fila("Calidad de vivienda", fmt(f.idx_calidad_vivienda, 1) + "/100") +
-      fila("PIP (coincidencia distrital)", f.pip != null ? "pip " + f.pip : "—") +
-      fila("Confianza del score", f.confianza || "—") +
-      "</div>");
-
-    h += seccion("2", "Demanda cautiva: colegios a 300 m",
-      '<div class="ficha-cols">' +
-      fila("Locales educativos", fmt(dem.locales)) +
-      fila("Alumnos en radio", fmt(dem.alumnos)) +
-      fila("Docentes en radio", fmt(dem.docentes)) +
-      fila("Percentil de demanda", fmt(dem.percentil, 1) + "/100") +
+    /* 2 · Nombre y ubicación del punto seleccionado */
+    h += seccion("2", "Dónde está el punto seleccionado",
+      '<div class="ficha-lugar">' +
+        '<div class="ficha-lugar-icono" aria-hidden="true"></div>' +
+        '<div><h4>' + esc(r.titulo || "") + "</h4>" +
+        '<p>' + esc(r.ubicacion || "") + "</p></div>" +
       "</div>" +
-      '<p class="ficha-nota">Población cautiva en horario escolar (padrón MINEDU / ESCALE). ' +
-      "No son residentes ni flujo peatonal: se usa como capa de demanda, no como reemplazo de las otras.</p>");
+      '<p class="ficha-ranking">' + esc(r.ranking_txt || "") + "</p>", "ficha-s-lugar");
 
-    var porTipo = acc.por_tipo || {};
-    h += seccion("3", "Accesibilidad: anclas a 500 m",
-      '<div class="ficha-cols">' +
-      fila("Anclas en radio", fmt(acc.anclas_radio)) +
-      fila("Percentil de accesibilidad", fmt(acc.percentil, 1) + "/100") +
-      fila("Salud / educación", fmt(porTipo.salud) + " / " + fmt(porTipo.educacion)) +
-      fila("Transporte / servicios", fmt(porTipo.transporte) + " / " + fmt(porTipo.servicios)) +
-      fila("Ocio / deporte / turismo", fmt(porTipo.ocio) + " / " + fmt(porTipo.deporte) +
-        " / " + fmt(porTipo.turismo)) +
-      "</div>");
+    /* 3 · Señales que explican el veredicto */
+    var senales = (r.senales || []).map(function (s, i) {
+      return '<article class="ficha-senal ficha-senal-' + (i + 1) + '">' +
+        "<h4>" + esc(s.titulo) + "</h4>" +
+        '<span class="ficha-senal-nivel">' + esc(s.nivel) + "</span>" +
+        "<p>" + esc(s.texto) + "</p>" +
+        "</article>";
+    }).join("");
+    h += seccion("3", "Por qué conviene (o por qué no)",
+      '<div class="ficha-senales">' + senales + "</div>", "ficha-s-senales");
 
-    var filasIoc = [];
-    Object.keys(ioc.por_rubro || {}).forEach(function (r) {
-      var x = ioc.por_rubro[r];
-      filasIoc.push({
-        cls: r === d.rubro ? "ficha-sel" : "",
-        c: [x.nombre, fmt(x.afinidad, 2), fmt(x.competidores), fmt(x.saturacion * 100, 1) + "%",
-            fmt(x.descuento, 2), "+" + fmt(x.bono, 2), fmt(x.ioc, 1)],
-      });
-    });
-    h += seccion("4", "Índice de oportunidad por rubro",
-      tabla(["Rubro", "Afinidad", "Rivales", "Saturación", "Descuento", "Bono demanda", "IOC"],
-        filasIoc, "ficha-ioc") +
-      '<p class="ficha-nota"><b>ioc_base</b> = 0,35 Mercado + 0,25 NSE + 0,20 Ecosistema + ' +
-      "0,20 Accesibilidad (percentiles 0..100). <b>ioc_rubro</b> = clamp(0..100, ioc_base − " +
-      "30·saturación + 12·afinidad·demanda/100). Competencia = locales activos dentro de la manzana.</p>");
-
-    h += seccion("5", "Entorno competitivo (" + fmt(ent.radio_m || 400) + " m)",
-      '<div class="ficha-cols">' +
-      fila("Manzanas en radio", fmt(entorno.manzanas)) +
-      fila("Población en radio", fmt(entorno.poblacion)) +
-      fila("Locales en radio", fmt(comp.locales)) +
-      fila("Locales del rubro", comp.locales_rubro === null ? "—" : fmt(comp.locales_rubro)) +
-      fila("Locales por 1.000 hab", fmt(ratio.locales_cada_1000, 2)) +
-      fila("Media de Lima por 1.000 hab", fmt(ratio.media_lima_1000, 2)) +
-      fila("Índice de saturación", ratio.saturacion === null ? "—" : fmt(ratio.saturacion, 2)) +
-      fila("Oportunidad del entorno", ratio.oportunidad || "—") +
+    /* 4 · Recomendación y riesgos */
+    var riesgos = (r.riesgos || []).map(function (x) {
+      return "<li>" + esc(x) + "</li>";
+    }).join("");
+    h += seccion("4", "Qué conviene hacer ahora",
+      '<div class="ficha-accion">' +
+        "<h4>Recomendación</h4><p>" + esc(r.recomendacion || "") + "</p>" +
       "</div>" +
-      '<p class="ficha-nota">' + esc(ent.radio_origen === "rubro"
-        ? "Radio ampliado según el rubro seleccionado." : "Radio por defecto (sin rubro).") +
-      " " + esc(entorno.regla || "") + ".</p>");
+      '<div class="ficha-riesgos"><h4>Qué vigilar</h4><ul>' + riesgos + "</ul></div>" +
+      '<p class="ficha-nota">' + esc(r.fuentes || "") + "</p>", "ficha-s-accion");
 
-    h += seccion("6", "Zonificación y permisos",
-      '<div class="ficha-cols">' +
-      fila("Clase oficial", uso.zona || "—") +
-      fila("Uso general", uso.tipo || "—") +
-      fila("Comercio", uso.comercio_txt || "—") +
-      fila("Nivel de permiso", uso.comercio_nivel === null ? "—" : uso.comercio_nivel) +
-      "</div>");
+    /* 5 · Los cinco puntos que ya muestra el panel del distrito */
+    var puntos = crit.map(function (p) {
+      var ubi = p.ubicacion || "";
+      if (p.referencia) ubi += " · " + p.referencia;
+      return '<li class="ficha-top-item' + (p.seleccionada ? " ficha-top-sel" : "") + '">' +
+        '<span class="ficha-top-orden">' + esc(p.orden) + "</span>" +
+        '<div class="ficha-top-cuerpo">' +
+          "<h4>" + esc(p.nombre) + "</h4>" +
+          '<p class="ficha-top-ubi">' + esc(ubi) + "</p>" +
+          '<p class="ficha-top-por">' + esc(p.porque) + "</p>" +
+          '<span class="ficha-top-tag">' + esc(p.etiqueta) + "</span>" +
+        "</div></li>";
+    }).join("");
+    h += seccion("5", "Puntos críticos del distrito",
+      '<p class="ficha-nota">Son los cinco puntos que el panel ya destaca para ' +
+        esc(d.rubro ? rubroNombre(d.rubro) : "la lectura general") +
+        " en " + esc((d.ficha || {}).distrito || "el distrito") +
+        ". El punto seleccionado se marca si aparece en la lista.</p>" +
+        (puntos ? '<ol class="ficha-top">' + puntos + "</ol>"
+                : '<p class="ficha-nota">No hay puntos con información suficiente para este rubro.</p>'),
+      "ficha-s-criticos");
 
-    var filasCmp = [
-      { c: ["Distrito " + (f.distrito || ""), fmt(cmp.distrito ? cmp.distrito.manzanas : 0),
-            fmt(cmp.distrito ? cmp.distrito.ioc_base : null, 1),
-            fmt(cmp.distrito ? cmp.distrito.acc : null, 1),
-            fmt(cmp.distrito ? cmp.distrito.dem : null, 1),
-            fmt(cmp.distrito && cmp.distrito.ioc_r ? cmp.distrito.ioc_r : null, 1)] },
-      { c: ["Lima Metropolitana", fmt(cmp.lima ? cmp.lima.manzanas : 0),
-            fmt(cmp.lima ? cmp.lima.ioc_base : null, 1),
-            fmt(cmp.lima ? cmp.lima.acc : null, 1),
-            fmt(cmp.lima ? cmp.lima.dem : null, 1),
-            fmt(cmp.lima && cmp.lima.ioc_r ? cmp.lima.ioc_r : null, 1)] },
-    ];
-    h += seccion("7", "Comparación con el distrito y Lima",
-      tabla(["Ámbito", "Manzanas", "IOC base", "Accesibilidad", "Demanda",
-             d.rubro ? "IOC " + d.rubro : "IOC rubro"], filasCmp));
-
+    /* 6 · Procedencia en lenguaje comprensible + trazabilidad minima */
     var filasProc = (d.procedencia || []).map(function (p) {
-      return { c: [p.clave, p.descripcion, p.fuente || "derivado",
-                   p.organizacion || "—", p.licencia || "—"] };
+      return { c: [p.clave, PROCEDENCIA_AMABLE[p.clave] || p.descripcion,
+                   p.fuente || "derivado", p.organizacion || "—", p.licencia || "—"] };
     });
-    h += seccion("8", "Procedencia y límites",
-      tabla(["Campo", "Qué mide", "Fuente", "Organización", "Licencia"], filasProc, "ficha-proc") +
-      '<p class="ficha-nota">«derivado» = campo calculado por la app, sin fuente externa; ' +
-      "el resto se cita con su organización y licencia.</p>" +
-      '<ol class="ficha-notas">' + (d.metodo || []).map(function (n) {
-        return "<li>" + esc(n) + "</li>";
-      }).join("") + "</ol>");
+    h += seccion("6", "De dónde salen los datos",
+      '<p class="ficha-nota">' + esc(r.fuentes || "") + "</p>" +
+      tabla(["Campo", "Qué mide", "Fuente", "Organización", "Licencia"],
+            filasProc, "ficha-proc") +
+      '<p class="ficha-nota">«derivado» significa que la aplicación calculó ese campo; ' +
+      "no viene de una fuente externa. Los pesos y las fórmulas están documentados " +
+      "en la API para auditoría; este informe se queda con la lectura de negocio.</p>",
+      "ficha-s-fuentes");
 
-    h += '<p class="ficha-pie">Generado por GeoMetropolitano · ' +
-      esc(new Date().toLocaleString("es-PE")) + " · " + esc(d.idmanzana) +
-      " (secuencia " + esc(d.secuencia) + ")</p>";
+    h += '<p class="ficha-pie">Preparado por GeoMetropolitano · ' +
+      esc(new Date().toLocaleString("es-PE")) + " · identificador técnico " +
+      esc(d.idmanzana) + " (secuencia " + esc(d.secuencia) + ")</p>";
     return h;
   }
 
@@ -197,14 +178,12 @@
     }
     modal.hidden = false;
     document.body.classList.add("ficha-abierta");
-    cuerpo.innerHTML = '<p class="ficha-cargando">Cargando ficha…</p>';
+    cuerpo.innerHTML = '<p class="ficha-cargando">Preparando el informe…</p>';
     return cargar(id, sec, rubro).then(function (d) {
       ULTIMA = d;
-      document.getElementById("fichaTitulo").textContent =
-        "Manzana " + d.idmanzana + " · " + (d.ficha.distrito || "Lima");
-      document.getElementById("fichaSub").textContent =
-        "Ubigeo " + d.ficha.ubigeo + " · estrato " + (d.ficha.estrato ? "E" + d.ficha.estrato : "—") +
-        " · confianza " + d.ficha.confianza + (d.rubro ? " · rubro " + d.rubro : " · índice base");
+      var cab = encabezado(d);
+      document.getElementById("fichaTitulo").textContent = cab.titulo;
+      document.getElementById("fichaSub").textContent = cab.sub;
       cuerpo.innerHTML = render(d);
       var enlace = document.getElementById("btnFichaCompleta");
       if (enlace) {
@@ -215,7 +194,7 @@
       document.dispatchEvent(new CustomEvent("geometro:ficha", { detail: d }));
       return d;
     }).catch(function (e) {
-      cuerpo.innerHTML = '<p class="ficha-error">No se pudo cargar la ficha: ' + esc(e.message) + "</p>";
+      cuerpo.innerHTML = '<p class="ficha-error">No se pudo preparar el informe: ' + esc(e.message) + "</p>";
       throw e;
     });
   }
@@ -234,28 +213,27 @@
     var id = q.get("idmanzana") || "";
     var sec = q.get("secuencia") || "1";
     var rubro = q.get("rubro") || "";
-    document.title = "Ficha de manzana " + id + " · GeoMetropolitano";
+    document.title = "Informe de oportunidad · GeoMetropolitano";
     if (!id) {
       root.innerHTML = '<p class="ficha-error">Falta el parámetro idmanzana.</p>';
       return;
     }
-    root.innerHTML = '<p class="ficha-cargando">Cargando ficha…</p>';
+    root.innerHTML = '<p class="ficha-cargando">Preparando el informe…</p>';
     cargar(id, sec, rubro).then(function (d) {
       ULTIMA = d;
+      var cab = encabezado(d);
+      document.title = cab.titulo + " · GeoMetropolitano";
       root.innerHTML =
         '<div class="ficha-print-bar"><a href="index.html">← Volver al mapa</a>' +
         '<button type="button" id="btnFichaImprimir">Imprimir / guardar PDF</button></div>' +
-        '<header class="ficha-page-head"><div class="ficha-kicker">GeoMetropolitano · ficha del lugar</div>' +
-        '<h1>Manzana ' + esc(d.idmanzana) + " · " + esc(d.ficha.distrito || "Lima") + "</h1>" +
-        '<div class="ficha-sub">Ubigeo ' + esc(d.ficha.ubigeo) + " · estrato " +
-        esc(d.ficha.estrato ? "E" + d.ficha.estrato : "—") + " · confianza " +
-        esc(d.ficha.confianza) + (d.rubro ? " · rubro " + esc(d.rubro) : " · índice base") +
-        "</div></header>" + render(d);
+        '<header class="ficha-page-head"><div class="ficha-kicker">Informe de oportunidad · GeoMetropolitano</div>' +
+        '<h1>' + esc(cab.titulo) + "</h1>" +
+        '<div class="ficha-sub">' + esc(cab.sub) + "</div></header>" + render(d);
       var b = document.getElementById("btnFichaImprimir");
       if (b) b.onclick = function () { global.print(); };
       document.dispatchEvent(new CustomEvent("geometro:ficha", { detail: d }));
     }).catch(function (e) {
-      root.innerHTML = '<p class="ficha-error">No se pudo cargar la ficha: ' + esc(e.message) + "</p>";
+      root.innerHTML = '<p class="ficha-error">No se pudo preparar el informe: ' + esc(e.message) + "</p>";
     });
   }
 
@@ -281,7 +259,7 @@
   }
 
   global.GeoFicha = {
-    version: "1.0.0",
+    version: "2.0.0",
     abrir: abrir,
     cerrar: cerrar,
     cargar: cargar,
