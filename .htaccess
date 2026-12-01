@@ -3,6 +3,14 @@
 
 Options -Indexes
 
+# El HTML, JS y CSS cambian con cada entrega: que el navegador revalide siempre.
+# Evita que un jefe de negocio siga viendo la ficha anterior por caché.
+<IfModule mod_headers.c>
+    <FilesMatch "\.(html|js|css)$">
+        Header set Cache-Control "no-cache, must-revalidate"
+    </FilesMatch>
+</IfModule>
+
 # Carpetas de control de versiones:403 con regla interna (FilesMatch solo ve
 # el nombre final del fichero, no la ruta). [F] devuelve403, no redirige.
 <IfModule mod_rewrite.c>

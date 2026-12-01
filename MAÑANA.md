@@ -8907,3 +8907,19 @@ que una persona de negocios pueda leer y auditar. Se implementó el plan
 
 Siguiente: revisión del usuario sobre `PLAN_FICHA_NEGOCIO.md` y el PDF de
 ejemplo. El rediseño queda versionado y desplegado en el repositorio público.
+
+### Ajuste posterior · caché del navegador
+
+El usuario seguía viendo la ficha antigua en `http://localhost/GeoMetropolitano/`
+aunque el servidor ya entregaba la versión nueva. Se confirmó con `curl` que
+`index.html`, `js/ficha.js` y `api/?action=ficha` tenían el rediseño; el
+navegador conservaba la copia anterior. Para que no se repita:
+
+- `index.html` y `ficha.html` referencian CSS/JS con `?v=20261201`.
+- `.htaccess` envía `Cache-Control: no-cache, must-revalidate` para
+  `.html`, `.js` y `.css`.
+- El pie del informe muestra «Informe v2» para verificar de un vistazo que se
+  está viendo la versión nueva.
+
+Con eso, un `Ctrl + F5` mostró el informe interpretativo y la auditoría volvió
+a **6/6** (154 API + 68 interfaz).

@@ -150,7 +150,7 @@
       "en la API para auditoría; este informe se queda con la lectura de negocio.</p>",
       "ficha-s-fuentes");
 
-    h += '<p class="ficha-pie">Preparado por GeoMetropolitano · ' +
+    h += '<p class="ficha-pie">Informe v2 · Preparado por GeoMetropolitano · ' +
       esc(new Date().toLocaleString("es-PE")) + " · identificador técnico " +
       esc(d.idmanzana) + " (secuencia " + esc(d.secuencia) + ")</p>";
     return h;
