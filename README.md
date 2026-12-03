@@ -123,7 +123,20 @@ esquema → distritos → manzanas → vias → negocio → rubros → osm → e
 → censo → anclas → uso → indicadores → scoring → catalogo → auditoria
 ```
 
-### 3.2 Flujo de uso
+### 3.2 Diagrama de flujo
+
+```mermaid
+flowchart TD
+    A["Fuentes crudas<br/>INEI · CENEPRED · MINEDU · RENIPRESS · OSM · OGIT"] --> B["ETL<br/>tools/importar.php (15 pasos)"]
+    B --> C["MySQL / MariaDB<br/>22 tablas"]
+    C --> D["API JSON<br/>api/index.php"]
+    D --> E["Mapa 2D/3D<br/>index.html + js/app.js"]
+    E --> F["Ficha interpretativa<br/>js/ficha.js"]
+    F --> G["PDF A4<br/>ficha.html o reporte_pdf.mjs"]
+    C --> H["Catálogo y diccionario<br/>api/?action=fuentes"]
+```
+
+### 3.3 Flujo de uso
 
 1. El usuario abre la aplicación y el mapa carga los 43 distritos.
 2. Selecciona un distrito (o lo busca por dirección) y enciende la capa de
@@ -137,7 +150,7 @@ esquema → distritos → manzanas → vias → negocio → rubros → osm → e
 7. Si necesita auditar, consulta la API (`ficha`, `scoring`, `fuentes`) o el
    catálogo de columnas.
 
-### 3.3 Ficha interpretativa
+### 3.4 Ficha interpretativa
 
 El endpoint `api/?action=ficha&idmanzana=<id>[&secuencia=1][&rubro=...]`
 devuelve un único payload con dos capas:
@@ -164,7 +177,7 @@ Dos vistas comparten el mismo renderizador (`js/ficha.js`):
   headless. La salida de prueba para San Isidro es un PDF 1.4 de 3 páginas A4
   (~131 KB) con las seis secciones y la procedencia completa.
 
-### 3.4 Rendimiento
+### 3.5 Rendimiento
 
 - La API sirve con **gzip** las respuestas de más de 1 KB: el GeoJSON de un
   distrito baja de ~1,9 MB a ~274 KB.
@@ -200,7 +213,7 @@ Dos vistas comparten el mismo renderizador (`js/ficha.js`):
 
 ---
 
-## 5. Perfiles y permisos
+## 5. Perfiles, permisos y conceptos clave
 
 GeoMetropolitano **no tiene cuentas de usuario ni login**. La interfaz y la API
 son de **solo lectura** y no contienen datos personales. Esto es deliberado: el
@@ -221,6 +234,8 @@ Reglas de acceso:
 - `config/conexion.php` guarda las credenciales y nunca se sirve por HTTP.
 - `db/CLAVE.txt`, `config/conexion.php`, `instalado.lock` e `INSTALACION.md`
   están bloqueados por `.htaccess` y/o excluidos de Git.
+- **No existe panel administrativo web.** La administración de datos es por CLI
+  (`tools/importar.php`) y la instalación es por `instalar.php`.
 
 ### 5.1 Estados y niveles de dato
 
@@ -238,6 +253,27 @@ Reglas de acceso:
 | `pip = 2` | Borde: el polígono toca su distrito. |
 | `pip = 3` | Centroide en otro distrito de Lima. |
 | `pip = 4` | Fuera de Lima Metropolitana. |
+
+### 5.2 Conceptos clave
+
+| Concepto | Qué significa en este sistema |
+|---|---|
+| **Manzana** | Unidad territorial mínima del análisis. Cada fila de `manzana` tiene un polígono, un distrito, un estrato y un identificador `idmanzana`. |
+| **Estrato** | Nivel socioeconómico de la manzana (1 = menor, 5 = mayor), tomado de INEI 2020. |
+| **IOC** | Índice de Oportunidad Comercial de 0 a 100. `ioc_base` combina Mercado, NSE, Ecosistema y Accesibilidad; `ioc_<rubro>` aplica competencia y demanda. |
+| **Percentil** | Posición relativa de un valor dentro de Lima (0 = el más bajo, 100 = el más alto). Evita comparar unidades distintas. |
+| **Mercado** | Componente del índice que resume la actividad comercial y la población del entorno. |
+| **NSE** | Componente socioeconómico derivado del estrato de la manzana. |
+| **Ecosistema** | Componente que mide la vitalidad del entorno comercial (locales, giros y servicios). |
+| **Accesibilidad** | Componente que mide anclas activas a ≤500 m del centroide. |
+| **Ancla** | Servicio de proximidad geolocalizado: salud (RENIPRESS), educación, transporte, servicios, ocio, deporte o turismo (OpenStreetMap). |
+| **Demanda** | Percentil de alumnos de colegios MINEDU a ≤300 m. Es población cautiva en horario escolar, no flujo peatonal. |
+| **Saturación** | Percentil de competidores activos del rubro dentro de la manzana. Se usa como descuento de hasta 30 puntos. |
+| **Afinidad** | Peso de 0 a 1 que indica cuánto favorece la demanda escolar a cada rubro (gastronomía 1,00 … automotriz 0,05). |
+| **Rubro** | Categoría comercial del selector: cuidado, gastronomía, alimentos, salud, financiero o automotriz. |
+| **Zonificación** | Capa oficial de uso de suelo de la OGIT. `uso_comercio` resume si el comercio está prohibido (0), condicionado (1) o permitido (2). |
+| **Confianza** | `alta` si la manzana tiene censo; `baja` si no lo tiene y el índice se renormaliza sin inventar población. |
+| **PIP** | Posición de la manzana respecto de su distrito: dentro, borde, otro distrito de Lima o fuera de Lima. |
 
 ---
 
@@ -386,6 +422,21 @@ La guía detallada está en [`INSTALACION.md`](INSTALACION.md). Resumen:
 
 > El instalador **nunca sobrescribe** una base con tablas: responde `409` a
 > propósito. La clave privada no se versiona; se entrega por un canal aparte.
+
+### 8.8 Demostración local
+
+No hay una URL de demostración pública dentro de este repositorio. La demo se
+prepara en local con el dump de entrega:
+
+1. Importar `db/geometropolitano.sql.gz` (sección 8.3).
+2. Abrir `http://localhost/GeoMetropolitano/`.
+3. Recorrer: distrito → rubro → clic en manzana → ficha → PDF.
+4. Usar `ficha.html?idmanzana=150131001000010&rubro=gastronomia` como ejemplo
+   de informe imprimible.
+
+El dump contiene los datos de entrega. Los alquileres de Urbania que aparecen
+en el modelo son **demostrativos** y no se usan para recomendar. Si más adelante
+se publica una URL de demo, debe añadirse aquí y en `INSTALACION.md`.
 
 ---
 
@@ -544,8 +595,10 @@ node tools/f7.mjs                  # puerta completa (6/6)
 php tools/robustez.php             # sensibilidad de pesos y TOP-N
 ```
 
-Estado de referencia de la entrega: **`f7` → 6/6**, auditoría de base limpia,
-0 fallos en API e interfaz, e informe PDF interpretativo generado y validado.
+Estado reportado por la documentación de la entrega: **`f7` → 6/6**,
+auditoría de base limpia, 0 fallos en API e interfaz, e informe PDF
+interpretativo generado y validado. Esta sesión de documentación no volvió a
+ejecutar esas pruebas.
 
 La CI de GitHub ejecuta `php -l`, `node --check`, el arranque del CLI y la carga
 de `db/schema.sql` en MariaDB 10.4. La puerta completa se corre en local porque
@@ -575,6 +628,13 @@ sí se incluye para que la entrega sea autocontenida.
 > `js/`, `db/`, `tools/`, `instalar.php`, `INSTALACION.md` y `MAÑANA.md`.
 > Verificar siempre la zonificación y las fuentes oficiales antes de tomar una
 > decisión comercial.
+
+### 13.1 Contexto de la entrega
+
+Proyecto académico de la **UCV** (ver `Cronograma_Proyecto_UCV.xlsx`) presentado
+en **EXPOTEC** (`EXPOSICION_EXPOTEC.md`) y desarrollado para **DEVIOZ Company**.
+La entrega incluye código, esquema, dump comprimido y documentación; los datos
+crudos de 530 MB se obtienen por separado porque son re-descargables.
 
 ---
 
@@ -638,3 +698,31 @@ git push origin main
 - [ ] `php tools/importar.php auditoria` sin fallos.
 - [ ] README y `INSTALACION.md` actualizados.
 - [ ] Ningún archivo de credenciales, dump crudo ni backup en el commit.
+
+---
+
+## 15. Validación de esta documentación
+
+**Verificado contra el repositorio:**
+
+- Las rutas, scripts, tablas y endpoints citados existen en el proyecto:
+  `api/index.php` (14 acciones), `tools/importar.php`, `db/schema.sql`,
+  `db/geometropolitano.sql.gz` (22 tablas), `instalar.php`, `js/` y `css/`.
+- Los comandos de instalación, ETL y verificación coinciden con los archivos
+  reales de `tools/`.
+- El diagrama Mermaid usa `flowchart TD` con etiquetas entre comillas; GitHub
+  lo renderiza. No se pudo previsualizar el render dentro de esta sesión.
+- No se incluyeron credenciales, tokens ni valores reales de configuración.
+
+**No verificado en esta sesión:**
+
+- No se ejecutó una instalación completa, el ETL ni `node tools/f7.mjs`; esas
+  pruebas requieren los datos crudos, una base cargada y/o Chrome headless.
+- Las cifras de 154 comprobaciones de API, 68 de interfaz, `f7` 6/6 y 71
+  comprobaciones de auditoría provienen de la documentación y los scripts del
+  proyecto, no de una corrida nueva.
+- No se confirmó una URL pública de demostración.
+- La sigla **UCV** se mantuvo tal cual: los documentos del proyecto no
+  incluyen el nombre completo de la institución.
+
+Documentación actualizada el **2026-12-03**.
