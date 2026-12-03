@@ -604,6 +604,11 @@ La CI de GitHub ejecuta `php -l`, `node --check`, el arranque del CLI y la carga
 de `db/schema.sql` en MariaDB 10.4. La puerta completa se corre en local porque
 necesita los datos crudos y Chrome headless.
 
+En el monorepo de la empresa, el workflow raíz
+`.github/workflows/geo-metropolitano.yml` ejecuta los mismos jobs y solo se
+dispara cuando cambia `Huamani_Jhosep-GeoMetropolitano/**`. Los workflows que
+están dentro de una subcarpeta no son ejecutados por GitHub.
+
 ---
 
 ## 13. Autor y entrega
