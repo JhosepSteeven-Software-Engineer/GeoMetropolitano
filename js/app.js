@@ -290,6 +290,10 @@
       return true;
     }
 
+    campo.addEventListener("click", function (e) {
+      if (e.target !== input && !caja.contains(e.target)) input.focus();
+    });
+
     input.addEventListener("focus", function () {
       if (!abierto) abrir();
     });

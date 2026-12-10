@@ -8,8 +8,8 @@
 
   <!-- MapLibre GL JS (motor WebGL open source) -->
   <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
-  <link href="css/app.css?v=20261210" rel="stylesheet" />
-  <link href="css/ficha.css?v=20261210" rel="stylesheet" />
+  <link href="css/app.css?v=20261210d" rel="stylesheet" />
+  <link href="css/ficha.css?v=20261210d" rel="stylesheet" />
 </head>
 <body>
   <div id="app">
@@ -38,9 +38,12 @@
                aria-label="Distritos sugeridos" hidden></div>
         </div>
 
-        <div class="field field-select">
+        <div class="field field-select field-distrito">
+          <svg class="field-icon field-icon-select" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2a7 7 0 00-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 00-7-7zm0 9.5A2.5 2.5 0 1112 6.5a2.5 2.5 0 010 5z"/>
+          </svg>
           <select id="distritoSelector" required aria-label="Seleccionar distrito de Lima Metropolitana">
-            <option value="">Selecciona un Distrito de Lima Metropolitana...</option>
+            <option value="">Seleccionar distrito...</option>
           </select>
           <svg class="field-caret" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M7 10l5 5 5-5z"/>
@@ -48,8 +51,11 @@
         </div>
 
         <div class="field field-select field-rubro">
+          <svg class="field-icon field-icon-select" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21.4 11.6l-8.9-8.9A2 2 0 0011.1 2H4a2 2 0 00-2 2v7.1c0 .5.2 1 .6 1.4l8.9 8.9a2 2 0 002.8 0l6.9-6.9a2 2 0 000-2.8zM6.5 8A1.5 1.5 0 116.5 5a1.5 1.5 0 010 3z"/>
+          </svg>
           <select id="rubroSelector" aria-label="Seleccionar rubro de comercios">
-            <option value="ninguno">Comercios: Ninguno</option>
+            <option value="ninguno">Rubro: ninguno</option>
           </select>
           <svg class="field-caret" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M7 10l5 5 5-5z"/>
@@ -171,9 +177,9 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
-  <script src="js/config.js?v=20261210"></script>
-  <script src="data/distritos.js?v=20261210"></script>
-  <script src="js/ficha.js?v=20261210"></script>
-  <script src="js/app.js?v=20261210"></script>
+  <script src="js/config.js?v=20261210d"></script>
+  <script src="data/distritos.js?v=20261210d"></script>
+  <script src="js/ficha.js?v=20261210d"></script>
+  <script src="js/app.js?v=20261210d"></script>
 </body>
 </html>

@@ -596,10 +596,26 @@ node tools/f7.mjs                  # puerta completa (6/6)
 php tools/robustez.php             # sensibilidad de pesos y TOP-N
 ```
 
-Estado reportado por la documentación de la entrega: **`f7` → 6/6**,
-auditoría de base limpia, 0 fallos en API e interfaz, e informe PDF
-interpretativo generado y validado. Esta sesión de documentación no volvió a
-ejecutar esas pruebas.
+Estado verificado al **2026-12-10**: **`f7` → 6/6**, auditoría de base limpia,
+**154 comprobaciones de API** y **68 de interfaz** sin fallos, e informe PDF
+interpretativo de 3 páginas generado y validado.
+
+### 12.2 Cierre de la versión
+
+La última revisión de interfaz dejó cerrado el buscador de distritos con
+autocompletado y la barra superior responsive:
+
+- sugerencias por prefijo, palabra, alias y tolerancia a tildes/errores;
+- navegación con `↑` `↓`, `Tab` para completar, `Enter` para abrir y `Esc` para
+  cerrar;
+- buscador, distrito y rubro con la misma altura, iconos, foco visible y área
+  clicable completa;
+- en tablet el buscador ocupa una fila y los selectores dos columnas; en móvil
+  los tres controles pasan a ancho completo.
+
+**Pendiente operativo:** publicar esta versión en el hosting (Hostinger/Devioz)
+y validar la descarga del ZIP con el jefe del proyecto. No quedan pendientes
+técnicos conocidos de la interfaz.
 
 La CI de GitHub ejecuta `php -l`, `node --check`, el arranque del CLI y la carga
 de `db/schema.sql` en MariaDB 10.4. La puerta completa se corre en local porque
@@ -722,13 +738,14 @@ git push origin main
 
 **No verificado en esta sesión:**
 
-- No se ejecutó una instalación completa, el ETL ni `node tools/f7.mjs`; esas
-  pruebas requieren los datos crudos, una base cargada y/o Chrome headless.
-- Las cifras de 154 comprobaciones de API, 68 de interfaz, `f7` 6/6 y 71
-  comprobaciones de auditoría provienen de la documentación y los scripts del
-  proyecto, no de una corrida nueva.
-- No se confirmó una URL pública de demostración.
+- No se ejecutó una instalación completa desde cero ni el ETL; esas pruebas
+  requieren los datos crudos y una base vacía.
+- No se confirmó una URL pública de demostración ni el despliegue en Hostinger.
 - La sigla **UCV** se mantuvo tal cual: los documentos del proyecto no
   incluyen el nombre completo de la institución.
 
-Documentación actualizada el **2026-12-03**.
+La puerta **`node tools/f7.mjs` sí se ejecutó el 2026-12-10**: 6/6, con 154
+comprobaciones de API, 68 de interfaz y PDF de 3 páginas. Las 71 comprobaciones
+de auditoría de BD también se ejecutaron en esa corrida.
+
+Documentación actualizada el **2026-12-10**.

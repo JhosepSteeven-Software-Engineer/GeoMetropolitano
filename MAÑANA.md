@@ -8923,3 +8923,51 @@ navegador conservaba la copia anterior. Para que no se repita:
 
 Con eso, un `Ctrl + F5` mostró el informe interpretativo y la auditoría volvió
 a **6/6** (154 API + 68 interfaz).
+
+---
+
+## Cierre de la versión · buscador y barra superior (2026-12-10)
+
+### Buscador de distritos
+
+- La lupa dejó de ser decorativa: autocompleta los 43 distritos.
+- Ordena por coincidencia exacta, alias, prefijo, palabra, subcadena y
+  distancia de Levenshtein (tolera tildes y errores de tipeo).
+- Atajos: `↑` `↓` navegar, `Tab` completar, `Enter` abrir, `Esc` cerrar.
+- Al elegir un distrito se sincronizan el selector, el mapa, el panel de datos
+  y el texto del buscador.
+- Al enfocar vacío se listan los 43 distritos; sin coincidencias se muestra un
+  mensaje con ejemplos.
+- Accesibilidad: `role="combobox"`, `aria-expanded`, `aria-activedescendant` y
+  opciones con `role="option"`.
+
+### Barra superior
+
+- Buscador, distrito y rubro comparten altura, icono, radio, borde, sombra y
+  foco visible.
+- Los `select` ocupan toda la caja (44 px clicables): se puede abrir desde el
+  icono, el texto o el chevron.
+- Placeholders cortos: «Seleccionar distrito...» y «Rubro: ninguno».
+- Responsive: una fila en escritorio; buscador arriba y dos columnas en tablet;
+  tres filas en móvil. Sin desbordes horizontales entre 390 y 1440 px.
+- Los controles de zoom del mapa se desplazan debajo de la barra para no
+  quedar tapados.
+
+### Verificación de cierre
+
+- `node --check js/app.js` → OK.
+- Prueba headless: `miraflorez` → Miraflores, `jesus maria` → Jesús María,
+  `sjl` → San Juan de Lurigancho, `Tab` completa, `Esc` cierra, icono enfoca.
+- `node tools/f7.mjs` → **6/6**.
+  - Auditoría de BD: 8 avisos informativos, 0 fallos.
+  - API: **154 checks, 0 fallos**.
+  - Interfaz: **68 checks, 0 fallos**.
+  - PDF interpretativo: 130.599 bytes, 3 páginas A4, 6/6 secciones.
+- Recursos versionados a `?v=20261210c` para evitar caché antigua.
+
+### Último pendiente
+
+**Publicar esta versión en Hostinger/Devioz y validar la descarga del ZIP con el
+jefe del proyecto.** No quedan pendientes técnicos conocidos de la interfaz;
+la validación de campo con ventas/alquileres reales sigue siendo una línea
+futura, no un bloqueo de la entrega.
