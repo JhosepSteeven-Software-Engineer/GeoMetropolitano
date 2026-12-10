@@ -68,6 +68,35 @@
     return list.slice().sort(function (a, b) { return a.n.localeCompare(b.n, "es"); });
   }
 
+  /** Minusculas, sin tildes y sin espacios sobrantes: "Rímac" -> "rimac". */
+  function normalizar(s) {
+    return String(s == null ? "" : s)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+  }
+
+  /** Distancia de Levenshtein para tolerar errores de tipeo. */
+  function distancia(a, b) {
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    var prev = [], cur = [], i, j;
+    for (j = 0; j <= b.length; j++) prev[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      cur[0] = i;
+      for (j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(
+          prev[j] + 1,
+          cur[j - 1] + 1,
+          prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1)
+        );
+      }
+      var tmp = prev; prev = cur; cur = tmp;
+    }
+    return prev[b.length];
+  }
+
   function bboxDeFeature(feature) {
     var b = [Infinity, Infinity, -Infinity, -Infinity];
     function walk(c) {
@@ -123,6 +152,216 @@
       rs.value = state.rubro;
       rs.addEventListener("change", function () { setRubro(rs.value); });
     }
+  }
+
+  /* ---------------- Buscador de distritos (autocompletado) ---------------- */
+  var ALIAS_DISTRITO = {
+    "cercado": "150101", "cercado de lima": "150101", "lima cercado": "150101",
+    "sjl": "150132", "sjm": "150133", "vmt": "150143",
+    "surco": "150140", "magdalena": "150120",
+  };
+
+  /** Puntua una coincidencia: exacta > alias > prefijo > palabra > contiene > typo. */
+  function puntajeDistrito(d, q) {
+    var n = normalizar(d.n);
+    if (q === d.u) return 1200;
+    if (ALIAS_DISTRITO[q] === d.u) return 1100;
+    if (n === q) return 1000;
+    if (n.indexOf(q) === 0) return 900 - Math.min(60, n.length - q.length);
+
+    var palabras = n.split(/\s+/);
+    for (var i = 0; i < palabras.length; i++) {
+      if (palabras[i].indexOf(q) === 0) {
+        return 820 - Math.min(60, n.length - q.length);
+      }
+    }
+
+    var pos = n.indexOf(q);
+    if (pos > -1) return 700 - Math.min(60, pos);
+
+    if (q.length >= 3) {
+      var mejor = distancia(q, n);
+      if (q.indexOf(" ") === -1) {
+        for (var j = 0; j < palabras.length; j++) {
+          mejor = Math.min(mejor, distancia(q, palabras[j]));
+        }
+      }
+      var tolerancia = Math.min(3, Math.max(1, Math.floor(q.length / 3)));
+      if (mejor <= tolerancia) return 500 - mejor * 40;
+    }
+    return 0;
+  }
+
+  /** Devuelve hasta 8 coincidencias; sin texto, todos los distritos ordenados. */
+  function sugerirDistritos(q) {
+    var nq = normalizar(q);
+    var lista = DISTRITOS.map(function (d) {
+      return { d: d, p: nq ? puntajeDistrito(d, nq) : 1 };
+    }).filter(function (x) { return x.p > 0; });
+
+    lista.sort(function (a, b) {
+      if (nq && b.p !== a.p) return b.p - a.p;
+      return a.d.n.localeCompare(b.d.n, "es");
+    });
+
+    return lista.slice(0, nq ? 8 : DISTRITOS.length).map(function (x) { return x.d; });
+  }
+
+  function montarBuscador() {
+    var input = $("#buscador");
+    var caja = $("#buscadorSugerencias");
+    if (!input || !caja) return;
+
+    var campo = input.parentNode;
+    var abierto = false;
+    var activo = -1;
+    var sugerencias = [];
+
+    function marcarActivo(i) {
+      activo = i;
+      var items = caja.querySelectorAll(".search-suggest-item");
+      for (var k = 0; k < items.length; k++) {
+        var on = k === i;
+        items[k].classList.toggle("is-active", on);
+        items[k].setAttribute("aria-selected", on ? "true" : "false");
+      }
+      if (i >= 0 && items[i]) {
+        input.setAttribute("aria-activedescendant", items[i].id);
+        if (items[i].scrollIntoView) items[i].scrollIntoView({ block: "nearest" });
+      } else {
+        input.removeAttribute("aria-activedescendant");
+      }
+    }
+
+    function pintar() {
+      if (!sugerencias.length) {
+        caja.innerHTML = '<div class="search-suggest-empty">Sin coincidencias para «' +
+          esc(input.value.trim()) + '». Prueba con «San Isidro» o «Miraflores».</div>';
+        caja.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        input.removeAttribute("aria-activedescendant");
+        return;
+      }
+
+      var html = sugerencias.map(function (d, i) {
+        return '<div class="search-suggest-item' + (i === activo ? " is-active" : "") +
+          '" id="buscadorSug-' + esc(d.u) + '" role="option" data-index="' + i +
+          '" aria-selected="' + (i === activo) + '">' +
+          '<span class="search-suggest-name">' + esc(d.n) + "</span>" +
+          '<span class="search-suggest-meta">Distrito</span></div>';
+      }).join("");
+
+      html += '<div class="search-suggest-foot">' +
+        "<span><b>↑ ↓</b> navegar</span>" +
+        "<span><b>Tab</b> completar</span>" +
+        "<span><b>Enter</b> abrir</span></div>";
+
+      caja.innerHTML = html;
+      caja.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      marcarActivo(activo);
+    }
+
+    function actualizar() {
+      sugerencias = sugerirDistritos(input.value);
+      activo = (input.value.trim() && sugerencias.length) ? 0 : -1;
+      pintar();
+    }
+
+    function abrir() {
+      abierto = true;
+      actualizar();
+    }
+
+    function cerrar() {
+      abierto = false;
+      activo = -1;
+      caja.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
+
+    function elegir(d) {
+      if (!d) return false;
+      input.value = d.n;
+      cerrar();
+      setDistrito(d.u);
+      input.blur();
+      return true;
+    }
+
+    input.addEventListener("focus", function () {
+      if (!abierto) abrir();
+    });
+
+    input.addEventListener("input", function () {
+      abierto = true;
+      actualizar();
+    });
+
+    input.addEventListener("keydown", function (e) {
+      var k = e.key;
+      if (k === "ArrowDown") {
+        e.preventDefault();
+        if (!abierto) { abrir(); return; }
+        if (sugerencias.length) marcarActivo(Math.min(activo + 1, sugerencias.length - 1));
+        return;
+      }
+      if (k === "ArrowUp") {
+        e.preventDefault();
+        if (!abierto) { abrir(); return; }
+        if (sugerencias.length) marcarActivo(Math.max(activo - 1, 0));
+        return;
+      }
+      if (k === "Enter") {
+        if (!abierto) return;
+        e.preventDefault();
+        if (!input.value.trim() || !sugerencias.length) { cerrar(); return; }
+        elegir(sugerencias[activo >= 0 ? activo : 0]);
+        return;
+      }
+      if (k === "Tab") {
+        if (!abierto || !sugerencias.length || !input.value.trim()) return;
+        var d = sugerencias[activo >= 0 ? activo : 0];
+        if (d) {
+          e.preventDefault();
+          input.value = d.n;
+          cerrar();
+        }
+        return;
+      }
+      if (k === "Escape" && abierto) {
+        e.preventDefault();
+        cerrar();
+      }
+    });
+
+    caja.addEventListener("mousedown", function (e) {
+      if (e.target.closest("[data-index]")) e.preventDefault();
+    });
+
+    caja.addEventListener("click", function (e) {
+      var item = e.target.closest("[data-index]");
+      if (!item) return;
+      elegir(sugerencias[Number(item.getAttribute("data-index"))]);
+    });
+
+    caja.addEventListener("mouseover", function (e) {
+      var item = e.target.closest("[data-index]");
+      if (!item) return;
+      var i = Number(item.getAttribute("data-index"));
+      if (i >= 0 && i !== activo) marcarActivo(i);
+    });
+
+    document.addEventListener("pointerdown", function (e) {
+      if (!campo.contains(e.target)) cerrar();
+    });
+
+    input.addEventListener("blur", function () {
+      setTimeout(function () {
+        if (!campo.contains(document.activeElement)) cerrar();
+      }, 0);
+    });
   }
 
   /* ---------------- Selector de rubros (G5) ---------------- */
@@ -206,6 +445,8 @@
     state.nombre = d.n;
     var sel = $("#distritoSelector");
     if (sel && sel.value !== d.u) sel.value = d.u;
+    var buscador = $("#buscador");
+    if (buscador && buscador.value !== d.n) buscador.value = d.n;
 
     if (map.getLayer("distritos-seleccion")) {
       map.setFilter("distritos-seleccion", ["==", ["get", "ubigeo"], d.u]);
@@ -1220,6 +1461,7 @@
   /* ---------------- Arranque ---------------- */
   aplicarMarca();
   poblarSelector();
+  montarBuscador();
   montarControles();
   montarPaneles();
   montarBotonFicha();

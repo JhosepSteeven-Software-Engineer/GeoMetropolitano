@@ -131,6 +131,70 @@ html, body {
 }
 .field-search input::placeholder { color: #97a1ad; }
 
+/* Autocompletado de distritos */
+.search-suggest {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: min(320px, 55vh);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  overscroll-behavior: contain;
+}
+.search-suggest[hidden] { display: none; }
+
+.search-suggest-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13.5px;
+  line-height: 1.2;
+  color: var(--surface-ink);
+}
+.search-suggest-item:hover,
+.search-suggest-item.is-active { background: #f2f4f7; }
+.search-suggest-item.is-active {
+  box-shadow: inset 3px 0 0 var(--brand-accent);
+  background: #f6f7f9;
+}
+.search-suggest-name { font-weight: 600; }
+.search-suggest-meta {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--surface-muted);
+}
+.search-suggest-empty {
+  padding: 10px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--surface-muted);
+}
+.search-suggest-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid #e4e7ec;
+  font-size: 10.5px;
+  color: var(--surface-muted);
+}
+.search-suggest-foot b {
+  font-weight: 600;
+  color: var(--surface-ink);
+}
+
 .field-icon,
 .field-caret {
   width: 18px;

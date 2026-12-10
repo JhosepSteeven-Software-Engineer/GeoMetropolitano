@@ -8,8 +8,8 @@
 
   <!-- MapLibre GL JS (motor WebGL open source) -->
   <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
-  <link href="css/app.css?v=20261201" rel="stylesheet" />
-  <link href="css/ficha.css?v=20261201" rel="stylesheet" />
+  <link href="css/app.css?v=20261210" rel="stylesheet" />
+  <link href="css/ficha.css?v=20261210" rel="stylesheet" />
 </head>
 <body>
   <div id="app">
@@ -31,7 +31,11 @@
             <path d="M10 4a6 6 0 104.9 9.5l4.3 4.3 1.4-1.4-4.3-4.3A6 6 0 0010 4zm0 2a4 4 0 110 8 4 4 0 010-8z"/>
           </svg>
           <input id="buscador" type="search" autocomplete="off" spellcheck="false"
-                 placeholder="Buscar direccion o lugar..." aria-label="Buscar direccion o lugar" />
+                 placeholder="Buscar distrito..." aria-label="Buscar distrito de Lima Metropolitana"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false"
+                 aria-controls="buscadorSugerencias" />
+          <div id="buscadorSugerencias" class="search-suggest" role="listbox"
+               aria-label="Distritos sugeridos" hidden></div>
         </div>
 
         <div class="field field-select">
@@ -167,9 +171,9 @@
   </div>
 
   <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
-  <script src="js/config.js?v=20261201"></script>
-  <script src="data/distritos.js?v=20261201"></script>
-  <script src="js/ficha.js?v=20261201"></script>
-  <script src="js/app.js?v=20261201"></script>
+  <script src="js/config.js?v=20261210"></script>
+  <script src="data/distritos.js?v=20261210"></script>
+  <script src="js/ficha.js?v=20261210"></script>
+  <script src="js/app.js?v=20261210"></script>
 </body>
 </html>

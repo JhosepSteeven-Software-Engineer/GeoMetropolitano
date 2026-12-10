@@ -282,7 +282,8 @@ Reglas de acceso:
 ### Visitante / analista
 
 1. Abrir `index.html` en el navegador (local) o la URL publicada.
-2. Elegir un distrito en el selector o buscar una dirección.
+2. Elegir un distrito en el selector o escribir su nombre en el buscador:
+   autocompleta, tolera tildes y errores de tipeo (Tab completa, Enter abre).
 3. Encender **Manzanas por oportunidad** o **Locales comerciales**.
 4. Seleccionar un **rubro** para recolorear por `ioc_<rubro>`.
 5. Hacer clic en una manzana y revisar el popup.
