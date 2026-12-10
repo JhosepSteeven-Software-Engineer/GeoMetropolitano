@@ -8965,6 +8965,19 @@ a **6/6** (154 API + 68 interfaz).
   - PDF interpretativo: 130.599 bytes, 3 páginas A4, 6/6 secciones.
 - Recursos versionados a `?v=20261210c` para evitar caché antigua.
 
+### Paquete de entrega regenerado
+
+`hostinger/GeoMetropolitano-completo.zip` y `/tmp/opencode/GeoMetropolitano-completo.zip`
+se reconstruyeron el **2026-12-10** con la app cerrada:
+
+- **19 archivos, 50 MB**: `index.html`, `ficha.html`, `api/`, `css/` (app +
+  ficha), `js/` (app, config, ficha), `data/`, `db/` (dump, esquema,
+  `.htaccess`, `CLAVE.txt`), `config/.htaccess`, `.htaccess`, `instalar.php`,
+  `README.md` e `INSTALACION.md`.
+- Sin `.git`, `tools/`, `hostinger/`, bitácora ni carpetas de datos crudos.
+- Verificado por comparación byte a byte contra el repo y `gzip -t` del dump.
+- SHA-256: `63936d8e16ed47b8ecd79a913329eea8bc2df9efe3c3dc695a886fc1b110f580`.
+
 ### Último pendiente
 
 **Publicar esta versión en Hostinger/Devioz y validar la descarga del ZIP con el
